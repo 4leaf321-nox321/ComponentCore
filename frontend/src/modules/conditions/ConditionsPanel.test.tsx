@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
 import { ConditionsPanel } from '@/modules/conditions/ConditionsPanel'
+import { MECHANISM_SPEC } from '@/modules/conditions/mechanism.testdata'
 
 /**
  * 3D 대신 단추 몇 개 — 면 둘 · 점 · 바디를 찍는 것만 흉내 낸다. 누를 때 Ctrl · Shift 를
@@ -1374,5 +1375,57 @@ describe('하중 단계', () => {
     const load = await screen.findByRole('dialog', { name: '하중 수정' })
     expect(within(load).queryByRole('group', { name: '적용 단계' })).toBeNull()
     expect(within(load).queryByText('시간별 배율')).toBeNull()
+  })
+})
+
+describe('다물체 기구', () => {
+  const MECH_SCHEMA = {
+    ...SCHEMA,
+    analysis: { properties: { type: { enum: ['modal', 'static', 'multibody'] }, end_time: { type: 'number' } } },
+    mechanism: MECHANISM_SPEC,
+  }
+  /** 다물체 케이스 하나 — 좌표계 하나(원점)에 조인트를 건다. */
+  const MECH = {
+    schema_version: 2,
+    units: { system: 'mm_n_tonne' },
+    named_selections: [],
+    coordinate_systems: [{ name: '축A', origin: [0, 0, 0] }],
+    cases: [{ name: '돌리기', analysis: { type: 'multibody', end_time: 1 } }],
+  }
+  beforeEach(() => {
+    schemaNow = MECH_SCHEMA
+  })
+  afterEach(() => {
+    schemaNow = SCHEMA
+  })
+
+  test('다물체 케이스의 리본은 면 구속 · 접촉 대신 기구 칸을 더하고, 조인트는 공유 · 구동은 케이스에 들어간다', async () => {
+    const onSave = vi.fn()
+    render(<ConditionsPanel recipe={RECIPE} value={MECH} onSave={onSave} />)
+    await waitFor(() => screen.getByText('면 찍기'))
+    expect(screen.queryByRole('button', { name: '구속' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '접촉' })).toBeNull()
+    expect(screen.getByRole('button', { name: '하중' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '조인트' }))
+    const joint = await screen.findByRole('dialog', { name: '조인트 추가' })
+    await waitFor(() => expect(within(joint).getByLabelText('움직이는 파트')).toHaveTextContent('기둥'))
+    fireEvent.change(within(joint).getByLabelText('움직이는 파트'), { target: { value: '기둥' } })
+    fireEvent.change(within(joint).getByLabelText('좌표계'), { target: { value: '축A' } })
+    // 창을 연 동안 3D 에서는 잇는 파트가 또렷하다.
+    await waitFor(() => expect(lastEmphasis).toBe('기둥'))
+    fireEvent.click(within(joint).getByRole('button', { name: '확인' }))
+    expect(screen.getByTitle(/^조인트 1 — ground → 기둥 · 축A/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '구동' }))
+    const driver = await screen.findByRole('dialog', { name: '구동 추가' })
+    fireEvent.change(within(driver).getByLabelText('조인트'), { target: { value: '조인트 1' } })
+    fireEvent.change(within(driver).getByLabelText('단위'), { target: { value: 'rpm' } })
+    fireEvent.click(within(driver).getByRole('button', { name: '확인' }))
+
+    const out = await save(onSave)
+    expect(out.joints).toEqual([{ name: '조인트 1', type: 'revolute', base: 'ground', action: '기둥', cs: '축A' }])
+    expect(out).not.toHaveProperty('drivers')
+    expect(out.cases[0].drivers).toEqual([{ name: '구동 1', kind: 'angular_velocity', joint: '조인트 1', unit: 'rpm' }])
   })
 })

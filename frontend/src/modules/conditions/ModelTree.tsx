@@ -26,6 +26,7 @@ import { MaterialProperties, materialProblems } from '@/modules/materials/Materi
 import { Button } from '@/shared/components/ui/button'
 import { Label } from '@/shared/components/ui/label'
 import { Skeleton } from '@/shared/components/ui/skeleton'
+import { isMechanismKey, mechanismSummary } from '@/modules/conditions/mechanism'
 
 /** 물성마다 한 색 — 담은 순서대로. 강조색(주황 · 빨강)은 뷰어가 선택 · 측정에 쓰므로 뺐다. */
 const MATERIAL_COLORS = [0x3b82f6, 0x10b981, 0x8b5cf6, 0xf43f5e, 0x06b6d4, 0x84cc16, 0xec4899, 0x14b8a6]
@@ -201,7 +202,8 @@ export function ModelTree({
     <Branch key={group.key} title={group.label} count={group.items.length}>
       <ul className="space-y-0.5">
         {group.items.map((item, index) => {
-          const where = targetOf(item)
+          // 기구 칸(③)은 무엇을 무엇에 잇는가 — 조인트는 「기준 → 움직이는 파트 · 좌표계」.
+          const where = isMechanismKey(group.key) ? mechanismSummary(group.key, item) : targetOf(item)
           const open = editing?.group === group.key && editing.index === index
           return (
             <li key={index}>

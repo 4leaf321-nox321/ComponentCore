@@ -147,6 +147,31 @@ export interface ConditionsSchema {
     time_use?: CurveUse
     time_loads?: string[]
   }
+  /** 기구(다물체 동역학 ③) — 공유 「연결」(조인트 · 힘 요소)과 케이스 칸(구동 · 바디 외력 · 시간 이력). 옛 서버면 없다. */
+  mechanism?: MechanismSpec
+}
+
+/** 기구 칸 한 묶음의 사양 — 칸 · 꼭 필요한 칸. */
+export interface MechanismListSpec {
+  label: string
+  fields: Record<string, FieldSchema>
+  required: string[]
+}
+
+/** 기구 사양 — 서버 `spec()["mechanism"]`. */
+export interface MechanismSpec {
+  label: string
+  intro?: string
+  /** 이 칸을 쓰는 해석 종류(`multibody`). */
+  only_for: string[]
+  /** 바닥 — 파트 대신 쓰는 이름(`ground`). */
+  ground: string
+  shared: Record<string, MechanismListSpec>
+  case: Record<string, MechanismListSpec>
+  /** 조인트 종류 → 받는 구동 종류. */
+  drivers_of: Record<string, string[]>
+  /** 회전 구동 종류 → 고를 수 있는 단위(첫 것이 기본). */
+  rotation_units: Record<string, string[]>
 }
 
 /** 하중 종류 하나가 곡선을 읽는 법 — 그 곡선이 채우는 표 칸 · 보간 · 단위 · 가로축(서버 `curves.USES` · `TIME_USE`). */
@@ -279,6 +304,13 @@ export interface Conditions {
   coordinate_systems?: FrameDraft[]
   /** 곡선 — 공유 칸(케이스마다 같다). 하중의 `curve` 가 이름으로 가리킨다. */
   curves?: CurveItem[]
+  /** 기구(③) — 공유: 조인트 · 힘 요소. 다물체에서만 쓴다. */
+  joints?: ConditionItem[]
+  force_elements?: ConditionItem[]
+  /** 기구(③) — 케이스 칸(케이스 보기의 자리): 구동 · 바디 외력 · 시간 이력. */
+  drivers?: ConditionItem[]
+  body_loads?: ConditionItem[]
+  histories?: ConditionItem[]
 }
 
 /** 조건이 담기는 묶음들 — 선택 그룹과 해석 설정은 따로 다룬다. */

@@ -12,8 +12,8 @@
 
 import type { ConditionItem, Conditions, FieldSchema } from '@/modules/conditions/api'
 
-/** 케이스마다 적는 칸 — 나머지는 공유다. */
-export const CASE_FIELDS = ['analysis', 'constraints', 'loads', 'initial'] as const
+/** 케이스마다 적는 칸 — 나머지는 공유다. 구동 · 바디 외력 · 시간 이력은 다물체(③)만 쓴다. */
+export const CASE_FIELDS = ['analysis', 'constraints', 'loads', 'initial', 'drivers', 'body_loads', 'histories'] as const
 
 export interface CaseItem {
   name: string
@@ -25,6 +25,9 @@ export interface CaseItem {
   constraints?: ConditionItem[]
   loads?: ConditionItem[]
   initial?: ConditionItem[]
+  drivers?: ConditionItem[]
+  body_loads?: ConditionItem[]
+  histories?: ConditionItem[]
 }
 
 /** 저장된 조건의 해석 케이스 — v1 이면 빈 목록. */
@@ -46,6 +49,9 @@ export function caseView(whole: Conditions, index: number): Conditions {
     constraints: one.constraints ?? [],
     loads: one.loads ?? [],
     initial: one.initial ?? [],
+    drivers: one.drivers ?? [],
+    body_loads: one.body_loads ?? [],
+    histories: one.histories ?? [],
   }
 }
 
@@ -55,10 +61,30 @@ export function putCaseView(whole: Conditions, index: number, view: Conditions):
   if (cases.length === 0) return view
   const next = cases.map((one, i) =>
     i === index
-      ? { ...one, analysis: view.analysis, constraints: view.constraints, loads: view.loads, initial: view.initial }
+      ? {
+          ...one,
+          analysis: view.analysis,
+          constraints: view.constraints,
+          loads: view.loads,
+          initial: view.initial,
+          ...mechanismOf(view, one),
+        }
       : one,
   )
   return { ...view, schema_version: whole.schema_version ?? 2, cases: next } as Conditions
+}
+
+/**
+ * 케이스 보기의 기구 케이스 칸 — 다물체가 아닌 케이스에 빈 칸을 새로 적지 않는다(저장한 모양이 그대로). 케이스에 그 칸이
+ * 있었으면 비운 것도 적는다 — 모두 지운 구동이 케이스에 남지 않게.
+ */
+function mechanismOf(view: Conditions, before: CaseItem): Partial<CaseItem> {
+  const out: Partial<CaseItem> = {}
+  for (const key of ['drivers', 'body_loads', 'histories'] as const) {
+    const now = view[key] ?? []
+    if (now.length > 0 || key in before) out[key] = now
+  }
+  return out
 }
 
 /** 케이스 목록을 바꾼 한 벌(추가 · 삭제 · 이름 · 앞 케이스 · 대상 솔버). */

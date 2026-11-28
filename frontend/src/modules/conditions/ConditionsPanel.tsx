@@ -57,6 +57,17 @@ import type { CurvePreset } from '@/modules/conditions/CurveForm'
 import { curveUsers, emptyCurve, renameCurve } from '@/modules/conditions/curves'
 import { FloatingWindow, SelectionMembers } from '@/modules/conditions/ConditionWindows'
 import { materialColor, ModelTree, UNASSIGNED_COLOR } from '@/modules/conditions/ModelTree'
+import { MechanismForm } from '@/modules/conditions/MechanismForm'
+import {
+  framesOf,
+  isMechanismKey,
+  isMultibody,
+  MECHANISM_KEYS,
+  mechanismGroups,
+  newMechanismItem,
+  NOT_IN_MULTIBODY,
+  partsOf,
+} from '@/modules/conditions/mechanism'
 import type { TreeSelection } from '@/modules/conditions/ModelTree'
 import { materialsApi } from '@/modules/materials/api'
 import type { MaterialRow } from '@/modules/materials/api'
@@ -112,6 +123,11 @@ function targetFields(group: GroupSchema | undefined): string[] {
   if (!group) return []
   if ('source' in group.fields) return ['source', 'target']
   return 'on' in group.fields ? ['on'] : []
+}
+
+/** 묶음의 사양 — 조건 묶음은 `groups`, 기구 칸(③)은 `mechanism` 에서. */
+function groupSpecOf(schema: ConditionsSchema, key: string): GroupSchema | undefined {
+  return schema.groups[key] ?? (isMechanismKey(key) ? mechanismGroups(schema)[key] : undefined)
 }
 
 interface PanelProps {
@@ -404,8 +420,12 @@ export function ConditionsPanel({ recipe, value, onSave, saving, defaultSystem }
 
   /** 리본에서 조건을 더한다 — 창이 뜨고, 확인을 눌러야 한 벌에 들어간다. */
   function addItem(group: string) {
-    const spec = schema.data?.groups[group]
+    const spec = schema.data ? groupSpecOf(schema.data, group) : undefined
     if (!spec) return
+    if (isMechanismKey(group)) {
+      const count = ((draft[group] as ConditionItem[] | undefined) ?? []).length
+      return openWindow({ group, index: null, item: newMechanismItem(group, spec, count, schema.data?.mechanism?.ground ?? 'ground') })
+    }
     const item: ConditionItem = { type: spec.types[0] }
     if ('name' in spec.fields) item.name = `${spec.label} ${(draft[group as keyof Conditions] as ConditionItem[]).length + 1}`
     // 「전체」 를 고를 수 있는 칸(메시 힌트)은 전체로 시작한다.
@@ -414,7 +434,7 @@ export function ConditionsPanel({ recipe, value, onSave, saving, defaultSystem }
   }
 
   function openItem(group: string, index: number) {
-    const item = (draft[group as keyof Conditions] as ConditionItem[])[index]
+    const item = ((draft[group as keyof Conditions] as ConditionItem[] | undefined) ?? [])[index]
     if (item) openWindow({ group, index, item: structuredClone(item) })
   }
 
@@ -423,7 +443,7 @@ export function ConditionsPanel({ recipe, value, onSave, saving, defaultSystem }
     if (editing.group === 'analysis') {
       setDraft({ ...draft, analysis: editing.item })
     } else {
-      const list = [...(draft[editing.group as keyof Conditions] as ConditionItem[])]
+      const list = [...((draft[editing.group as keyof Conditions] as ConditionItem[] | undefined) ?? [])]
       if (editing.index === null) list.push(editing.item)
       else list[editing.index] = editing.item
       setDraft({ ...draft, [editing.group]: list })
@@ -433,7 +453,7 @@ export function ConditionsPanel({ recipe, value, onSave, saving, defaultSystem }
 
   function removeEditing() {
     if (!editing || editing.index === null || editing.group === 'analysis') return
-    const list = (draft[editing.group as keyof Conditions] as ConditionItem[]).filter((_, i) => i !== editing.index)
+    const list = ((draft[editing.group as keyof Conditions] as ConditionItem[] | undefined) ?? []).filter((_, i) => i !== editing.index)
     setDraft({ ...draft, [editing.group]: list })
     closeWindow()
   }
@@ -697,12 +717,24 @@ export function ConditionsPanel({ recipe, value, onSave, saving, defaultSystem }
           intro: spec.analysis.intro,
         }
       : editing
-        ? spec.groups[editing.group]
+        ? groupSpecOf(spec, editing.group)
         : undefined
   // 케이스의 선응력은 앞 케이스가 말한다 — v1 의 선응력 칸은 케이스에서 내지 않는다.
   // 하중 단계(②)는 케이스에서만 — 사양표 폼이 그릴 수 있는 ② 칸(시간별 배율 표)을 케이스에서 연다.
   const editingSpec =
     baseSpec && editing && cases.length > 0 ? withStepFields(editing.group, withoutPrestress(editing.group, baseSpec), editing.item) : baseSpec
+  /**
+   * 리본 · 트리의 묶음 — 다물체(③)면 면 구속 · 접촉 · 국부 메시를 빼고 기구 칸(조인트 · 힘 요소 · 구동 · 바디 외력 · 시간
+   * 이력)을 더한다. 옛 서버(사양표에 기구가 없다)면 지금 그대로.
+   */
+  const multibody = isMultibody(draft) && !!spec.mechanism
+  const shownGroups: string[] = multibody
+    ? [...GROUP_KEYS.filter((key) => !NOT_IN_MULTIBODY.has(key)), ...MECHANISM_KEYS]
+    : [...GROUP_KEYS]
+  /** 기구 칸의 창을 연 동안 — 3D 에는 그 칸이 가리키는 좌표계만, 잇는 파트를 또렷하게. */
+  const mechanismEditing = editing && isMechanismKey(editing.group) ? editing.item : null
+  const mechanismFrames = mechanismEditing && framesOf(mechanismEditing).length > 0 ? framesOf(mechanismEditing) : null
+  const mechanismPart = mechanismEditing ? (partsOf(mechanismEditing, spec.mechanism?.ground ?? 'ground').at(-1) ?? null) : null
   /** 케이스의 정적 해석이면 그 하중 단계 — 하중 창이 거는 단계를 고른다. */
   const caseSteps = cases.length > 0 && String(draft.analysis?.type ?? '') === 'static' ? stepsOf(draft.analysis) : undefined
   /**
@@ -737,7 +769,7 @@ export function ConditionsPanel({ recipe, value, onSave, saving, defaultSystem }
       )}
       {/* **리본** — 더하는 일은 여기서, 있는 것은 왼쪽 트리에서(`ConditionsRibbon`). */}
       <ConditionsRibbon
-        groups={GROUP_KEYS.map((key) => ({ key, label: spec.groups[key]?.label ?? key }))}
+        groups={shownGroups.map((key) => ({ key, label: groupSpecOf(spec, key)?.label ?? key }))}
         state={{
           dirty,
           saving,
@@ -855,10 +887,10 @@ export function ConditionsPanel({ recipe, value, onSave, saving, defaultSystem }
               materialTemperature={materialTemperatureOf(draft.initial)}
               decks={deckChoices}
               names={names}
-              groups={GROUP_KEYS.map((key) => ({
+              groups={shownGroups.map((key) => ({
                 key,
-                label: spec.groups[key]?.label ?? key,
-                items: draft[key] ?? [],
+                label: groupSpecOf(spec, key)?.label ?? key,
+                items: (draft[key as keyof Conditions] as ConditionItem[] | undefined) ?? [],
               }))}
               analysis={[String(draft.analysis?.type ?? ''), systemOf ? `내보내기 ${systemOf.length}·${systemOf.stress}` : '']
                 .filter(Boolean)
@@ -964,7 +996,7 @@ export function ConditionsPanel({ recipe, value, onSave, saving, defaultSystem }
               onBoxSelect={measuring ? undefined : (picks) => void addMany(picks)}
               // 담은 것을 번호와 함께 표시한다 — 목록의 몇 번이 어디인지. 재는 동안은 잰 것.
               measureMarks={measuring ? measureMarks(measures, kept) : marks}
-              frames={frameRows}
+              frames={mechanismFrames ? frameRows.filter((one) => mechanismFrames.includes(one.name)) : frameRows}
               frameHandle={
                 frameStart && (placing === 'rotate' || placing === 'translate')
                   ? { origin: frameStart.origin, rotate: frameStart.rotate, mode: placing }
@@ -973,7 +1005,9 @@ export function ConditionsPanel({ recipe, value, onSave, saving, defaultSystem }
               onFrameHandle={setFrameItem}
               partColors={partColors}
               // 트리에서 파트를 누르면 3D 에서도 그 파트만 또렷하게 — 어느 것에 지정하는지 보인다.
-              emphasis={tree?.kind === 'part' && bodyNames.length > 1 ? tree.name : null}
+              emphasis={
+                mechanismPart && bodyNames.length > 1 ? mechanismPart : tree?.kind === 'part' && bodyNames.length > 1 ? tree.name : null
+              }
               section={section}
               xray={xray}
               hiddenParts={hiddenParts}
@@ -1054,6 +1088,20 @@ export function ConditionsPanel({ recipe, value, onSave, saving, defaultSystem }
                 }
               />
             )}
+            {isMechanismKey(editing.group) && spec.mechanism ? (
+              <MechanismForm
+                groupKey={editing.group}
+                group={editingSpec}
+                item={editing.item}
+                spec={spec.mechanism}
+                parts={bodyNames}
+                frames={frameNames}
+                joints={draft.joints ?? []}
+                drivers={draft.drivers ?? []}
+                curves={draft.curves ?? []}
+                onChange={(next) => setEditing({ ...editing, item: next })}
+              />
+            ) : (
             <ConditionForm
               group={editingSpec}
               item={editing.item}
@@ -1069,6 +1117,7 @@ export function ConditionsPanel({ recipe, value, onSave, saving, defaultSystem }
               onMakeCurve={(curve) => setWhole((now) => ({ ...now, curves: [...(now.curves ?? []), curve] }))}
               onChange={(next) => setEditing({ ...editing, item: next })}
             />
+            )}
             {editing.group === 'analysis' && String(editing.item.type ?? '') === 'static' && cases.length > 0 && (
               <LoadStepsEditor
                 analysis={editing.item}
