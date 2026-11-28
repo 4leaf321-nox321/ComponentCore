@@ -162,6 +162,36 @@ def _significant(value: float) -> float:
     return float(f"{value:.9g}") + 0.0
 
 
+def body_moments(shape: Shape) -> dict[str, Any]:
+    """밀도와 상관없는 **기하 모멘트** — 부피(mm³) · 무게중심(mm) · 밀도 1 일 때의
+    무게중심 기준 관성 텐서(mm⁵, `[Ixx, Iyy, Izz, Ixy, Iyz, Ixz]`). 사전 · 목록뿐이라
+    프로세스를 건넌다 — DOE 는 형상을 다른 프로세스에서 만들고, 밀도(조건의 물성)는 점을 쓰는
+    쪽이 안다(`doe.services._build_shape`). 질량은 `scaled_mass` 가 낸다."""
+    volume, center, matrix = _moments(shape)
+    return {
+        "volume": float(volume),
+        "center": [float(center.X()), float(center.Y()), float(center.Z())],
+        "tensor": [
+            float(matrix.Value(i, j))
+            for i, j in ((1, 1), (2, 2), (3, 3), (1, 2), (2, 3), (1, 3))
+        ],
+    }
+
+
+def scaled_mass(moments: dict[str, Any], density: float, system: str) -> dict[str, Any]:
+    """기하 모멘트(`body_moments`)에 **조건의 물성 밀도**와 단위계를 곱한 질량 · 무게중심 ·
+    관성. `body_mass` 와 같은 값이다."""
+    target = unit_systems.system_of(system)
+    scale = 1e-3 / target.length  # mm → 이 계의 길이
+    mass, length = target.names["mass"], target.names["length"]
+    return {
+        "mass": _significant(density * float(moments["volume"]) * scale**3),
+        "center_of_mass": [_significant(float(v) * scale) for v in moments["center"]],
+        "inertia": [_significant(float(v) * density * scale**5) for v in moments["tensor"]],
+        "units": {"mass": mass, "length": length, "inertia": f"{mass}*{length}^2"},
+    }
+
+
 def body_mass(shape: Shape, density: float, system: str) -> dict[str, Any]:
     """**조건의 물성 밀도**와 단위계로 낸 질량 · 무게중심 · 관성 — 동역학의 강체는 이것이 곧
     모델이다(설계 문서 동역학 3장). `mass_properties` 는 재료 **이름**으로 밀도를 고르고 g 로
@@ -173,22 +203,7 @@ def body_mass(shape: Shape, density: float, system: str) -> dict[str, Any]:
 
     관성은 무게중심 기준 · 전역 축의 `[Ixx, Iyy, Izz, Ixy, Iyz, Ixz]` 이고 관성 텐서의 성분이다
     (곱관성 = -∫xy dm)."""
-    volume, center, matrix = _moments(shape)
-    target = unit_systems.system_of(system)
-    scale = 1e-3 / target.length  # mm → 이 계의 길이
-
-    def at(i: int, j: int) -> float:
-        return _significant(matrix.Value(i, j) * density * scale**5)
-
-    mass, length = target.names["mass"], target.names["length"]
-    return {
-        "mass": _significant(density * volume * scale**3),
-        "center_of_mass": [
-            _significant(v * scale) for v in (center.X(), center.Y(), center.Z())
-        ],
-        "inertia": [at(1, 1), at(2, 2), at(3, 3), at(1, 2), at(2, 3), at(1, 3)],
-        "units": {"mass": mass, "length": length, "inertia": f"{mass}*{length}^2"},
-    }
+    return scaled_mass(body_moments(shape), density, system)
 
 
 def mass_properties(shape: Shape, material: str = "aluminum") -> dict[str, Any]:

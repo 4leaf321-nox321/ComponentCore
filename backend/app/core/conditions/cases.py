@@ -105,6 +105,7 @@ def check_cases(cases: list[Case], top: list[str], version: int) -> None:
             f"해석 케이스가 있으면 맨 위의 {', '.join(top)}을(를) 비우십시오. 케이스마다 "
             "적습니다."
         )
+    _check_multibody_alone(cases)
     seen: dict[str, int] = {}
     after: dict[str, str] = {}  # 앞 케이스 → 그 뒤 케이스
     tightened: dict[str, dict[tuple[str, str], str]] = {}  # 케이스 → 그때까지 조인 볼트
@@ -155,6 +156,33 @@ def check_cases(cases: list[Case], top: list[str], version: int) -> None:
         }
         seen[case.name] = index
     _check_staged_alone(cases, after)
+
+
+def _check_multibody_alone(cases: list[Case]) -> None:
+    """다물체(③) 케이스는 **다른 종류의 케이스와 한 조건에 두지 않고** 사슬에 들지 않는다
+    (ADR 0014). 파트 거동(강체 · 변형체)이 공유 칸인데 기본값이 해석 종류마다 달라 — 다물체는
+    줄이 없는 파트가 강체다 — 케이스마다 덮는 규칙이 생기기 전에는 섞을 수 없다. 다물체에는
+    이어받을 앞 상태(정적의 끝)의 뜻이 정해져 있지 않다."""
+    kinds = [case.analysis.type for case in cases]
+    if "multibody" not in kinds:
+        return
+    label = ANALYSES["multibody"].label
+    for index, case in enumerate(cases):
+        if case.analysis.type != "multibody":
+            first = kinds.index("multibody")
+            raise ConditionError(
+                f"cases[{index}].analysis: {label} 케이스(‘{cases[first].name}’)가 있는 "
+                "조건에는 다른 해석 종류의 케이스를 둘 수 없습니다. 파트 설정은 모든 케이스가 "
+                f"함께 쓰는데, 설정이 없는 파트를 {label}은(는) 강체로, 구조 해석은 변형체로 "
+                f"읽기 때문입니다. 케이스 ‘{case.name}’은(는) 다른 조건에 적으십시오."
+            )
+    # 모두 다물체다 — 앞 케이스를 적은 케이스가 있으면 그 둘이 사슬이다.
+    for index, case in enumerate(cases):
+        if case.depends_on:
+            raise ConditionError(
+                f"cases[{index}]: {label} 케이스 ‘{case.name}’은(는) 다른 케이스와 이을 수 "
+                "없습니다. 앞 케이스를 비우십시오."
+            )
 
 
 def _check_staged_alone(cases: list[Case], after: dict[str, str]) -> None:

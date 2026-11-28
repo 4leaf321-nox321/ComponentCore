@@ -1684,6 +1684,86 @@ def test_소성_픽스처_넷_스위치를_켜고_뽑는다(
         _keep(folder)
 
 
+#: ③ 1단계 — **다물체의 질량 · 관성**(ADR 0014). 강철 막대(길이 x 20 x 10)와 알루미늄 막대
+#: (120 x 10 x 10)를 조립으로 두고 강철 막대 길이를 훑는다. 점 파일 `bodies[]` 의 줄마다 질량 ·
+#: 무게중심 · 관성(무게중심 기준 · 관성 텐서)이 내보내기 계로 실린다 — 상자의 손셈은
+#: Ixx = m(b² + c²)/12. 조인트 · 구동은 2단계(그때 진자 · 슬라이더크랭크 픽스처)라 저장소에
+#: 올리지 않는다.
+LINKS: dict[str, Any] = {
+    "name": "다물체_막대둘",
+    "recipe": {
+        "params": {"길이": 100.0},
+        "nodes": [
+            {"id": "크랭크", "op": "box", "length": "=길이", "width": 20, "height": 10,
+             "align": ["min", "min", "min"]},
+            {"id": "링크", "op": "box", "length": 120, "width": 10, "height": 10,
+             "at": [0, 40, 0], "align": ["min", "min", "min"]},
+            {"id": "조립", "op": "group", "targets": ["크랭크", "링크"]},
+        ],
+    },
+    "factors": [{"name": "길이", "mode": "list", "values": [100, 80]}],
+    "conditions": {
+        "schema_version": 2,
+        "units": {"system": "mm_n_tonne"},
+        "materials": [_material("M-000138", ["크랭크"]), _material("M-000158", ["링크"])],
+        "cases": [
+            {
+                "name": "떨어뜨리기",
+                "analysis": {"type": "multibody", "end_time": 0.5, "output_count": 50},
+                "loads": [{"name": "중력", "type": "standard_earth_gravity"}],
+            }
+        ],
+    },
+}  # fmt: skip
+
+
+def test_다물체_점_파일에_질량과_관성이_실린다(
+    client: TestClient, member: Signed, export_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """다물체는 v2 로만 나간다(스위치가 꺼져 있으면 까닭을 말하고 막는다). 모든 파트의 거동을
+    적고(줄이 없으면 강체), 파트마다 질량 · 무게중심 · 관성을 그 계로 싣는다."""
+    blocked = client.post("/api/doe", json={**LINKS, "name": "막힘"}, headers=member.headers)
+    assert blocked.status_code == 400
+    assert "다물체 동역학(기구)은(는) 케이스가 있는 조건" in blocked.text
+
+    monkeypatch.setattr(get_settings(), "doe_conditions_v2", True)
+    folder = _export(client, member, export_root, LINKS)
+    points = _points(folder)
+    assert len(points) == 2
+    for point, length in zip(points, (100, 80), strict=True):
+        conditions = point["conditions"]
+        assert conditions["schema_version"] == 2
+        assert [(one["name"], one["behavior"]) for one in conditions["body_settings"]] == [
+            ("크랭크", "rigid"),
+            ("링크", "rigid"),
+        ]
+        assert point["mass_units"] == {
+            "mass": "tonne",
+            "length": "mm",
+            "inertia": "tonne*mm^2",
+        }
+        assert point["length_units"]["mass_properties"] == "mm"
+        crank, link = point["bodies"]
+        m = 7.85e-9 * length * 20 * 10
+        assert crank["mass"] == pytest.approx(m, rel=1e-6)
+        assert crank["center_of_mass"] == pytest.approx([length / 2, 10, 5])
+        assert crank["inertia"] == pytest.approx(
+            [
+                m * (20**2 + 10**2) / 12,
+                m * (length**2 + 10**2) / 12,
+                m * (length**2 + 20**2) / 12,
+                0,
+                0,
+                0,
+            ],
+            rel=1e-5,
+            abs=1e-15,
+        )
+        m_link = 2.68e-9 * 120 * 10 * 10
+        assert link["mass"] == pytest.approx(m_link, rel=1e-6)
+        assert link["center_of_mass"] == pytest.approx([60, 45, 5])
+
+
 def test_조건_픽스처를_실제_내보내기로_만든다(
     client: TestClient, member: Signed, export_root: Path
 ) -> None:

@@ -2325,6 +2325,37 @@ def _parts_of(shape: Any) -> list[Any]:
     return _labeled_children(shape) or [shape]
 
 
+def _moments_of(shape: Any) -> dict[str, dict[str, Any]]:
+    """파트마다 밀도와 상관없는 기하 모멘트(`digest.body_moments`) — `topology.bodies` 와 같은
+    이름. 시트 바디는 부피가 없어 뺀다(다물체는 시트를 막는다)."""
+    from app.core.recipe.digest import body_moments
+    from app.core.recipe.topology import named_parts
+
+    return {name: body_moments(part) for name, part in named_parts(shape) if part.solids()}
+
+
+def _with_masses(topo: dict[str, Any], moments: dict[str, dict[str, Any]]) -> None:
+    """다물체(③, ADR 0014)의 점 파일 — 모든 파트의 거동을 조건에 적고, `bodies[]` 의 줄마다
+    질량 · 무게중심 · 관성(내보내기 계, 관성 텐서)을 싣는다. 단위는 `mass_units`. 밀도가 없는
+    파트가 있으면 그 점을 실패로 — 재료를 바꿔 끼우는 인자가 점마다 재료를 바꾼다."""
+    from app.core.recipe.digest import scaled_mass
+
+    names = [str(one["name"]) for one in topo.get("bodies") or [] if one.get("name")]
+    topo["conditions"] = condition_model.rigid_settings(topo["conditions"], names)
+    densities = condition_model.multibody_densities(topo["conditions"], names)
+    system = str((topo["conditions"].get("units") or {}).get("system") or "")
+    units: dict[str, str] | None = None
+    for row in topo.get("bodies") or []:
+        name = str(row.get("name") or "")
+        if name not in densities or name not in moments:
+            continue
+        made = scaled_mass(moments[name], densities[name], system)
+        units = made.pop("units")
+        row.update(made)
+    if units:
+        topo["mass_units"] = units
+
+
 def _build_shape(task: dict[str, Any]) -> dict[str, Any]:
     """형상 하나를 만들어 STEP 을 쓰고, 형상에서 나오는 것(영역 · 겹침 · 좌표계 · 점검 ·
     측정값)을 돌려준다. **다른 프로세스에서 돈다** — 받는 것도 주는 것도 사전 · 목록뿐이고
@@ -2409,6 +2440,7 @@ def _build_shape(task: dict[str, Any]) -> dict[str, Any]:
             "contacts_misplaced": _contacts_misplaced(made, task.get("contact_pairs") or []),
             "measures": geometric,
             "midsurface": mid,
+            "moments": _moments_of(made.evaluation.shape) if task.get("moments") else None,
             "ms": int((time.perf_counter() - started) * 1000),
         }
     except (RecipeError, RecipeValidationError, ValueError, RuntimeError) as failure:
@@ -2613,6 +2645,8 @@ def run_job(
                         "thicknesses": condition_model.shell_thicknesses(study.conditions),
                         # 접촉의 면 그룹 짝 — 점마다 종류는 달라도(조건 훑기) 짝은 같다.
                         "contact_pairs": _contact_pairs(study.conditions),
+                        # 다물체(③)면 파트마다 기하 모멘트 — 밀도는 점을 쓸 때 곱한다.
+                        "moments": condition_model.is_multibody(study.conditions),
                         "step_path": str(folder / relative),
                     },
                 )
@@ -2796,6 +2830,9 @@ def run_job(
                             for name in lost:
                                 if name not in topo["unresolved"]:
                                     topo["unresolved"].append(name)
+                            # 다물체(③) — 모든 파트를 강체로 적고 질량 · 관성을 싣는다.
+                            if condition_model.is_multibody(topo["conditions"]):
+                                _with_masses(topo, result.get("moments") or {})
                         # **좌표계** — 도면의 것은 이 점의 치수로 푼 것, 조건의 것은 식을 이
                         # 점의 값으로 풀고 면에 붙인 것은 이 점의 영역에서 얻는다. 조건의 `cs`
                         # 가 이름으로 가리킨다. 그룹을 못 풀어 좌표계를 못 정하면 「못 풀었다」
@@ -2831,6 +2868,11 @@ def run_job(
                             "mesh_suggestion": "mm",
                             "coordinate_systems": frame_length,
                         }
+                        # 다물체의 무게중심은 좌표계(조인트 자리)와 같은 계다.
+                        if "mass_units" in topo:
+                            topo["length_units"]["mass_properties"] = topo["mass_units"][
+                                "length"
+                            ]
                         if placed:
                             topo["coordinate_systems"] = placed
                         for name in missing:

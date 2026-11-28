@@ -819,8 +819,10 @@ def test_해석_종류_등록부가_받는_항목과_물리를_든다() -> None:
         ]
         assert one.get("analysis_only", []) == used, field
     assert fields["phase"]["analysis_only"] == ["harmonic"]
-    # 물리 · 접촉 선형화.
-    assert [k for k in ANALYSES if not structural(k)] == ["thermal"]
+    # 물리 · 접촉 선형화. 다물체(③)는 기구 — 구조 물성(탄성계수 · 푸아송비)을 요구하지 않고
+    # 강체의 밀도만 본다(`multibody.check_parts`).
+    assert [k for k in ANALYSES if not structural(k)] == ["thermal", "multibody"]
+    assert ANALYSES["multibody"].physics == "mechanism"
     assert structural(None) and structural("모르는 종류")
     assert frozenset({"modal", "harmonic", "random"}) == contact_check.EIGEN_ANALYSES
 
@@ -855,7 +857,11 @@ def test_해석_설정의_사양표는_종류마다_설명과_칸을_싣는다()
     analysis = spec()["analysis"]
     assert set(analysis["notes"]) == set(analysis["properties"]["type"]["enum"])
     assert analysis["properties"]["type"]["labels"]["explicit"] == "명시적 동해석(충돌·낙하)"
-    assert analysis["properties"]["end_time"]["only_for"] == ["explicit", "thermal"]
+    assert analysis["properties"]["end_time"]["only_for"] == [
+        "explicit",
+        "thermal",
+        "multibody",
+    ]
     assert analysis["properties"]["frequency_range"]["range"] is True
     assert analysis["intro"]
 

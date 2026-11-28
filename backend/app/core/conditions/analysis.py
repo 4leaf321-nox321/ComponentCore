@@ -131,9 +131,9 @@ class Analysis(Base):
     기본값을 채워 싣는다(`_filled_analysis`) — 받는 쪽이 「이 칸이 없으면 무엇인가」 를
     짐작하지 않게."""
 
-    type: Literal["modal", "static", "harmonic", "random", "explicit", "thermal"] = Field(
-        default="modal", json_schema_extra=_extra({"labels": ANALYSIS_LABELS})
-    )
+    type: Literal[
+        "modal", "static", "harmonic", "random", "explicit", "thermal", "multibody"
+    ] = Field(default="modal", json_schema_extra=_extra({"labels": ANALYSIS_LABELS}))
     # ── 모달 · 조화 ────────────────────────────────────────────────────────
     modes: Integer | None = Field(
         default=6,
@@ -281,7 +281,7 @@ class Analysis(Base):
         default=None,
         title="종료 시간",
         description="명시적: 충돌·낙하가 끝날 때까지의 시간입니다(일반적으로 수 ms). "
-        "열 과도: 관찰할 시간입니다.",
+        "열 과도: 관찰할 시간입니다. 다물체 동역학: 기구를 움직일 시간입니다.",
         json_schema_extra=_extra(
             {
                 "only_for": analyses_with("end_time"),
@@ -301,6 +301,14 @@ class Analysis(Base):
                 "when": _TRANSIENT,
             }
         ),
+    )
+    # ── 다물체 동역학(③) ─────────────────────────────────────────────────
+    max_time_step: Number | None = Field(
+        default=None,
+        title="최대 시간 간격",
+        description="적분 시간 간격의 상한입니다. 빠르게 움직이는 기구에서 결과가 거칠면 "
+        "줄이십시오. 비워 두면 해석 쪽이 결정합니다.",
+        json_schema_extra=_extra({"only_for": analyses_with("max_time_step"), "unit": "s"}),
     )
     mass_scaling_dt: Number | None = Field(
         default=None,
@@ -370,14 +378,18 @@ def _check_analysis(analysis: Analysis) -> None:
             raise ConditionError(f"analysis: {label}의 주파수 점 수는 1 이상이어야 합니다.")
     if analysis.type == "static" and isinstance(analysis.steps, int) and analysis.steps < 1:
         raise ConditionError(f"analysis: {label}의 하중 단계 수는 1 이상이어야 합니다.")
-    needs_end = analysis.type == "explicit" or (
+    needs_end = analysis.type in ("explicit", "multibody") or (
         analysis.type == "thermal" and analysis.thermal_mode == "transient"
     )
     if needs_end and not positive(analysis.end_time):
-        kind = label if analysis.type == "explicit" else "과도 열 해석"
+        kind = label if analysis.type != "thermal" else "과도 열 해석"
         raise ConditionError(f"analysis: {kind}에 종료 시간이 없습니다.")
+    if analysis.type == "multibody" and not (
+        analysis.max_time_step is None or positive(analysis.max_time_step)
+    ):
+        raise ConditionError(f"analysis: {label}의 최대 시간 간격은 0보다 커야 합니다.")
     if (
-        analysis.type in ("explicit", "thermal")
+        analysis.type in ("explicit", "thermal", "multibody")
         and isinstance(analysis.output_count, int)
         and analysis.output_count < 1
     ):

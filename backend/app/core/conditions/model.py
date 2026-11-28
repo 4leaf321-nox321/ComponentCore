@@ -10,7 +10,7 @@ from typing import Any, Literal
 from pydantic import Field, ValidationError
 
 from app.core import units as unit_systems
-from app.core.conditions import steps
+from app.core.conditions import multibody, steps
 from app.core.conditions.analysis import (
     Analysis,
     _check_analysis,
@@ -264,7 +264,7 @@ def _check_accepted(conditions: Conditions) -> None:
                 if 0 < len(others) <= 2
                 else f"{registered.label} 해석에서는 사용할 수 없습니다"
             )
-            why = REFUSED_WHY.get(
+            why = registered.refused_why.get(group) or REFUSED_WHY.get(
                 (group, item.type), "해석 종류를 바꾸거나 이 항목을 삭제하십시오."
             )
             raise ConditionError(f"{group}[{index}]: {label}은(는) {where}. {why}")
@@ -313,8 +313,10 @@ def parse(
         raise ConditionError(f"{where}: {first['msg']}") from failure
     check_cases(conditions.cases, _top_fields(conditions), conditions.schema_version)
     if not conditions.cases:
-        # 하중 단계 · 하중 이력 · 소성(②)은 해석 케이스에서만 — 받는 쪽이 v2 로만 받는다.
+        # 하중 단계 · 하중 이력 · 소성(②) · 다물체(③)는 해석 케이스에서만 — 받는 쪽이 v2 로만
+        # 받는다.
         steps.check_v1(conditions)
+        multibody.check_v1(conditions)
     else:
         steps.check_plastic_chain(conditions)
     for index, (name, view) in enumerate(views(conditions)):
@@ -474,6 +476,8 @@ def _check(
             f"‘{other}’에 물성이 2개 지정됩니다."
         )
     _check_body_settings(conditions, known, sheets)
+    # 다물체(③) — 파트는 모두 강체 솔리드이고 밀도가 있어야 질량 · 관성을 낸다.
+    multibody.check_parts(conditions, bodies, sheets)
 
 
 def resolve(
@@ -507,7 +511,11 @@ def resolve(
     seen = views(parsed)
     # 하중 단계(②)는 v2 로만 나간다 — v1 받는 쪽은 모르는 칸을 버리고 한 단계로 푼다. v2 에서는
     # 케이스가 하나여도 v2 로 낸다(SimEngBay 와 정함, 2026-11-27).
-    staged = [why for name, view in seen if (why := steps.blocked(name, view))]
+    staged = [
+        why
+        for name, view in seen
+        if (why := steps.blocked(name, view) or multibody.blocked(name, view))
+    ]
     v2 = cases and bool(parsed.cases) and (len(parsed.cases) > 1 or bool(staged))
     if not v2:
         if staged:

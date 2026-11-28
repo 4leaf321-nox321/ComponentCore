@@ -125,6 +125,9 @@ from app.core.conditions.model import (
     views,
     with_choice,
 )
+from app.core.conditions.multibody import densities as multibody_densities
+from app.core.conditions.multibody import in_resolved as is_multibody
+from app.core.conditions.multibody import rigid_settings
 from app.core.conditions.spec import (
     spec,
 )
@@ -200,15 +203,18 @@ __all__ = [
     "has_global_mesh",
     "has_property",
     "has_shell",
+    "is_multibody",
     "material_index",
     "material_warnings",
     "mesh_skips",
     "missing_structural",
+    "multibody_densities",
     "parse",
     "pretension_misses",
     "psd_grms",
     "raw_views",
     "resolve",
+    "rigid_settings",
     "selection_query",
     "sheets_as_shell",
     "shell_parts",

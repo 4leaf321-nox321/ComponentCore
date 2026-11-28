@@ -11,6 +11,7 @@
   (`conditions.model._check_accepted`). 받는 쪽의 능력표(`analyses.<종류>.loads` …)와 같은
   꼴이라, 대상 솔버가 정해지면 두 표를 겹쳐 거른다(설계 5장).
 - 물리 — 필요한 물성(구조: 탄성계수 · 푸아송비 · 밀도)을 가른다(`materials.material_warnings`).
+  기구(다물체 — ③, ADR 0014)는 강체의 질량 · 관성만 쓴다(밀도 — `multibody.check_parts`).
 - 접촉을 선형화하는가(모드 · 주파수 영역 — `contact_check.eigen_notes`).
 
 사양표(`spec()`)의 모양은 그대로라 화면 · MCP 는 바뀌지 않는다. **받는 항목은 지금 막는 것
@@ -100,6 +101,19 @@ def _all_except(**refused: tuple[str, ...]) -> Mapping[str, tuple[str, ...]]:
     )
 
 
+def _only(**kept: tuple[str, ...]) -> Mapping[str, tuple[str, ...]]:
+    """묶음마다 받는 종류 — `kept` 에 적은 것**만**(적지 않은 묶음은 하나도 받지 않는다)."""
+    unknown = {
+        f"{group}.{one}"
+        for group, ones in kept.items()
+        for one in ones
+        if one not in ITEMS.get(group, ())
+    }
+    if unknown:
+        raise ValueError(f"등록부에 없는 종류: {', '.join(sorted(unknown))}")
+    return MappingProxyType({group: tuple(kept.get(group, ())) for group in ITEMS})
+
+
 @dataclass(frozen=True)
 class Needed:
     """해석에 **하나 이상 있어야 하는** 항목 — 없으면 저장할 때 막는다."""
@@ -115,8 +129,8 @@ class AnalysisKind:
     note: str
     #: 이 종류가 쓰는 `Analysis` 의 칸 — 내보낼 때도 이 칸만 싣는다(`_filled_analysis`).
     fields: tuple[str, ...]
-    #: 물리 — 필요한 물성을 가른다. 기구(다물체)는 3단계에서 더한다.
-    physics: Literal["structural", "thermal"]
+    #: 물리 — 필요한 물성을 가른다. 기구(다물체)는 강체의 밀도만 본다.
+    physics: Literal["structural", "thermal", "mechanism"]
     #: 묶음마다 받는 종류(`_all_except`).
     accepts: Mapping[str, tuple[str, ...]]
     #: 하나 이상 있어야 하는 항목.
@@ -127,6 +141,8 @@ class AnalysisKind:
     )
     #: 모드 · 주파수 영역 — 비선형 접촉(열림 · 미끄럼)을 풀지 않고 선형화한다.
     linearized: bool = False
+    #: 받지 않는 항목의 까닭 — 묶음마다(이 종류에서만). 없으면 `REFUSED_WHY` · 기본 문장.
+    refused_why: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
 
 _NOT_PSD = _all_except(loads=("psd_acceleration",), initial=("temperature",))
@@ -221,6 +237,28 @@ ANALYSES: dict[str, AnalysisKind] = {
         fields=("solver", "thermal_mode", "time_step", "end_time", "output_count"),
         physics="thermal",
         accepts=_all_except(loads=("psd_acceleration",)),
+    ),
+    # ③ 다물체 동역학(ADR 0014) — 강체를 조인트로 이은 기구. 조인트 · 구동 · 힘 요소는 2단계,
+    # 유연체는 4단계. 구조용 칸(면 구속 · 면 하중 · 접촉)은 받지 않는다(동역학 설계 4장).
+    "multibody": AnalysisKind(
+        label="다물체 동역학(기구)",
+        note="강체 파트를 조인트로 이은 기구의 움직임(위치, 속도, 반력, 구동 토크)을 시간에 "
+        "따라 계산합니다. 설정이 없는 파트는 강체이며, 질량과 관성은 형상과 물성의 밀도로 "
+        "계산하여 함께 내보냅니다.",
+        fields=("end_time", "output_count", "max_time_step"),
+        physics="mechanism",
+        accepts=_only(loads=("standard_earth_gravity",), initial=("velocity",)),
+        refused_why=MappingProxyType(
+            {
+                "constraints": "다물체 동역학에서는 면 구속을 사용하지 않습니다. 파트는 "
+                "조인트로 바닥이나 다른 파트에 잇습니다.",
+                "loads": "다물체 동역학에서는 면에 거는 하중을 사용하지 않습니다(강체에는 "
+                "하중을 받을 요소가 없습니다).",
+                "contacts": "다물체 동역학의 접촉은 아직 지원하지 않습니다. 구조 해석의 "
+                "접촉과 뜻이 달라 따로 설계합니다.",
+                "initial": "다물체 동역학에서 사용하는 초기조건은 초기 속도입니다.",
+            }
+        ),
     ),
 }
 

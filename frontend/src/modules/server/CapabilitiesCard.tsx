@@ -41,6 +41,7 @@ const ANALYSIS_LABELS: Record<string, string> = {
   random: '랜덤 진동',
   explicit: '명시적 동해석',
   thermal: '열',
+  multibody: '다물체 동역학',
 }
 
 export function CapabilitiesCard() {

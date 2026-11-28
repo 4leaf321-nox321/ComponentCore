@@ -391,6 +391,19 @@ def check_untargeted(conditions: Conditions, tables: list[Table]) -> None:
         if case.target.solver:
             continue
         filled = with_tables(view)
+        kind = filled.analysis.type
+        # 해석 종류는 **하나라도** 받아야 한다 — 아무도 받지 않는 해석(다물체를 받는 솔버가
+        # 아직 없다, ADR 0014)을 설계점 수만큼 내보내지 않는다. 받는 솔버는 받는 쪽이 고른다.
+        if tables and not any(kind in table.analyses for table in tables):
+            solvers = ", ".join(f"‘{table.solver}’" for table in tables)
+            raise ConditionError(
+                in_case(
+                    index,
+                    f"analysis: 해석 쪽 능력표의 솔버({solvers}) 중 {ANALYSES[kind].label} "
+                    f"해석을 받는 솔버가 없습니다. 케이스 ‘{name}’은(는) 해석 쪽이 이 해석을 "
+                    "받은 뒤 DOE로 내보낼 수 있습니다.",
+                )
+            )
         for table in tables:
             caps = table.analyses.get(filled.analysis.type)
             if caps is None:
