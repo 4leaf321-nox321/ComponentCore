@@ -58,6 +58,16 @@ from app.core.conditions.loads import (
     _filled_load,
 )
 from app.core.conditions.materials import Material, _with_converted, check_plastic, plastic_out
+from app.core.conditions.mechanism import CASE_FIELDS as MECHANISM_CASE
+from app.core.conditions.mechanism import (
+    ROTATION_UNITS,
+    BodyLoad,
+    Driver,
+    ForceElement,
+    History,
+    Joint,
+)
+from app.core.conditions.mechanism import SHARED_FIELDS as MECHANISM_SHARED
 from app.core.conditions.registry import ANALYSES, GROUP_LABELS, REFUSED_WHY, accepting
 from app.core.recipe.params import ExpressionError, resolve_params
 from app.core.recipe.params import evaluate_expression as _expr
@@ -89,10 +99,19 @@ class Conditions(Base):
     cases: list[Case] = Field(default_factory=list)
     """해석 케이스(v2) — 비면 v1(맨 위가 케이스 하나). v1 로 내보낼 때는 이 칸을 싣지
     않는다."""
+    # ── 다물체(③) — 공유 「연결」 과 케이스 칸(케이스 보기의 자리). 다물체가 아니면 비어
+    # 있어야 하고 내보내지 않는다(`mechanism`).
+    joints: list[Joint] = Field(default_factory=list)
+    force_elements: list[ForceElement] = Field(default_factory=list)
+    drivers: list[Driver] = Field(default_factory=list)
+    body_loads: list[BodyLoad] = Field(default_factory=list)
+    histories: list[History] = Field(default_factory=list)
 
 
-#: 빈 한 벌 — 내보내는 v1 모양(케이스 · 곡선 칸 없음).
-EMPTY: dict[str, Any] = Conditions().model_dump(exclude={"cases", "curves"})
+#: 빈 한 벌 — 내보내는 v1 모양(케이스 · 곡선 · 다물체 칸 없음).
+EMPTY: dict[str, Any] = Conditions().model_dump(
+    exclude={"cases", "curves", *MECHANISM_SHARED, *MECHANISM_CASE}
+)
 
 
 def views(conditions: Conditions) -> list[tuple[str, Conditions]]:
@@ -476,8 +495,10 @@ def _check(
             f"‘{other}’에 물성이 2개 지정됩니다."
         )
     _check_body_settings(conditions, known, sheets)
-    # 다물체(③) — 파트는 모두 강체 솔리드이고 밀도가 있어야 질량 · 관성을 낸다.
+    # 다물체(③) — 파트는 모두 강체 솔리드이고 밀도가 있어야 질량 · 관성을 낸다. 조인트 · 힘
+    # 요소 · 구동 · 바디 외력 · 시간 이력이 가리키는 것이 있나.
     multibody.check_parts(conditions, bodies, sheets)
+    multibody.check_mechanism(conditions, bodies, frames)
 
 
 def resolve(
@@ -541,7 +562,7 @@ def resolve(
             "name": case.name,
             "depends_on": case.depends_on,
             "target": case.target.model_dump(),
-            **{key: one[key] for key in CASE_FIELDS},
+            **{key: one[key] for key in CASE_FIELDS if key in one},
         }
         for case, one in zip(parsed.cases, solved, strict=True)
     ]
@@ -594,8 +615,14 @@ def _resolved(
     for item, key, dimension, _ in _value_fields(out, source):
         factor = source.factor(dimension) / target.factor(dimension)
         item[key] = _times(item.get(key), factor)
-    out["units"] = unit_systems.declaration(target.key)
     kind = str((out.get("analysis") or {}).get("type") or "modal")
+    out["units"] = unit_systems.declaration(target.key, mechanism=kind == "multibody")
+    # 다물체(③)의 칸은 다물체만 싣는다 — 다른 한 벌은 지금과 바이트로 같다.
+    if kind == "multibody":
+        out["drivers"] = [_filled_driver(one, target) for one in out.get("drivers", [])]
+    else:
+        for key in (*MECHANISM_SHARED, *MECHANISM_CASE):
+            out.pop(key, None)
     out["loads"] = [_filled_load(one, target.key, kind) for one in out.get("loads", [])]
     for one in out["loads"]:
         steps.strip_defaults(one, steps.STAGED_LOADS, Load)
@@ -708,6 +735,29 @@ def choice_value(field: str, value: Any) -> Any:
 #: 진동수 · 방향 벡터).
 _LENGTH = unit_systems.LENGTH
 _VELOCITY: unit_systems.Dimension = (0, 1, -1, 0)
+_ACCELERATION: unit_systems.Dimension = (0, 1, -2, 0)
+#: 다물체(③)의 값 — 힘 요소 · 미끄럼 구동. 회전은 rad 기준이라 차원이 길이 · 힘에서 나온다.
+_DAMPING: unit_systems.Dimension = (1, 0, -1, 0)  # N·s/mm
+_ROTATIONAL_STIFFNESS = unit_systems.ENERGY  # N·mm/rad
+_ROTATIONAL_DAMPING: unit_systems.Dimension = (1, 2, -1, 0)  # N·mm·s/rad
+_DRIVER_DIMENSION: dict[str, tuple[unit_systems.Dimension, str]] = {
+    "displacement": (_LENGTH, "length"),
+    "velocity": (_VELOCITY, "velocity"),
+    "acceleration": (_ACCELERATION, "acceleration"),
+}
+
+
+def _filled_driver(driver: dict[str, Any], target: unit_systems.System) -> dict[str, Any]:
+    """구동의 단위를 늘 적는다 — 회전은 적힌 것(비우면 deg · rad/s · rad/s^2), 미끄럼은
+    내보내기 계의 이름(값은 `_value_fields` 가 옮겼다)."""
+    kind = str(driver.get("kind") or "")
+    if kind in ROTATION_UNITS:
+        unit = str(driver.get("unit") or "") or ROTATION_UNITS[kind][0]
+    else:
+        unit = unit_systems.mechanism_names(target.key)[_DRIVER_DIMENSION[kind][1]]
+    return {**driver, "unit": unit}
+
+
 _STIFFNESS: unit_systems.Dimension = (1, -2, -2, 0)  # 응력 / 길이 — 기초 강성
 _LOAD_DIMENSION: dict[str, unit_systems.Dimension] = {
     "stress": unit_systems.STRESS,
@@ -760,6 +810,29 @@ def _value_fields(
         mesh = one.get("mesh")
         if isinstance(mesh, dict):
             out.append((mesh, "element_size", _LENGTH, f"{name} 요소 크기"))
+    # 다물체(③) — 힘 요소 · 바디 외력 · 미끄럼 구동. 회전 구동은 적힌 단위 그대로 나간다.
+    for one in conditions.get("force_elements") or []:
+        name = f"힘 요소 ‘{one.get('name', '')}’"
+        out.append((one, "stiffness", unit_systems.FORCE_PER_LENGTH, f"{name} 강성"))
+        out.append((one, "damping", _DAMPING, f"{name} 감쇠"))
+        out.append((one, "free_length", _LENGTH, f"{name} 자유 길이"))
+        out.append((one, "preload", unit_systems.FORCE, f"{name} 예하중"))
+        out.append((one, "rotational_stiffness", _ROTATIONAL_STIFFNESS, f"{name} 회전 강성"))
+        out.append((one, "rotational_damping", _ROTATIONAL_DAMPING, f"{name} 회전 감쇠"))
+    for one in conditions.get("body_loads") or []:
+        moment = one.get("type") == "torque"
+        out.append(
+            (
+                one,
+                "magnitude",
+                unit_systems.ENERGY if moment else unit_systems.FORCE,
+                f"바디 외력 ‘{one.get('name', '')}’ 크기",
+            )
+        )
+    for one in conditions.get("drivers") or []:
+        moving = _DRIVER_DIMENSION.get(str(one.get("kind") or ""))
+        if moving is not None:
+            out.append((one, "value", moving[0], f"구동 ‘{one.get('name', '')}’ 크기"))
     return out
 
 

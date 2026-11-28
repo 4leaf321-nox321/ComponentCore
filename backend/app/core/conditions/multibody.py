@@ -20,8 +20,27 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from app.core.conditions.common import ALL_BODIES, ConditionError, applied_bodies
+from app.core.conditions.common import (
+    ALL_BODIES,
+    GLOBAL_FRAMES,
+    ConditionError,
+    applied_bodies,
+)
+from app.core.conditions.loads import _check_table
 from app.core.conditions.materials import body_density, converted_material
+from app.core.conditions.mechanism import (
+    BODY_LOAD_LABELS,
+    DRIVER_LABELS,
+    DRIVERS_OF,
+    FORCE_ELEMENT_LABELS,
+    GROUND,
+    HISTORY_LABELS,
+    JOINT_LABELS,
+    ROTATION_KINDS,
+    ROTATION_UNITS,
+    BodyLoad,
+    Driver,
+)
 from app.core.conditions.registry import ANALYSES
 
 if TYPE_CHECKING:
@@ -157,3 +176,261 @@ def densities(resolved: dict[str, Any], bodies: list[str]) -> dict[str, float]:
             )
         out[body] = density
     return out
+
+
+# ── 기구(2단계) — 조인트 · 힘 요소 · 구동 · 바디 외력 · 시간 이력 ──────────────────
+
+#: 칸 → 사람이 읽는 이름(다물체가 아닌 한 벌에 있으면 막는다).
+_WHAT: dict[str, str] = {
+    "joints": "조인트",
+    "force_elements": "힘 요소",
+    "drivers": "구동",
+    "body_loads": "바디 외력",
+    "histories": "시간 이력",
+}
+#: 미끄럼 구동이 적어도 되는 단위 — 입력 계(mm · s) 그대로.
+_TRANSLATION_UNITS: dict[str, str] = {
+    "displacement": "mm",
+    "velocity": "mm/s",
+    "acceleration": "mm/s^2",
+}
+
+
+def check_mechanism(
+    view: Conditions, bodies: list[str] | None, frames: list[str] | None
+) -> None:
+    """기구 칸 — 가리키는 파트 · 좌표계 · 조인트 · 구동이 있나, 종류와 값이 맞나(동역학 설계
+    6장). `bodies` · `frames`(도면의 좌표계)를 모르면 아는 만큼만 본다. 다물체가 아닌 한
+    벌에 기구 칸이 있으면 막는다."""
+    lists: dict[str, list[Any]] = {key: getattr(view, key) for key in _WHAT}
+    if view.analysis.type != MULTIBODY:
+        for key, items in lists.items():
+            if items:
+                raise ConditionError(
+                    f"{key}[0]: {_WHAT[key]}은(는) {LABEL} 해석에서만 사용합니다. 해석 종류를 "
+                    "바꾸거나 이 항목을 삭제하십시오."
+                )
+        return
+    for key in ("joints", "force_elements", "drivers", "body_loads"):
+        _unique(key, lists[key])
+    names = _Names(view, bodies, frames)
+    joints = {one.name: one for one in view.joints}
+    for index, joint in enumerate(view.joints):
+        where = f"joints[{index}]"
+        label = f"{JOINT_LABELS[joint.type]} 조인트 ‘{joint.name}’"
+        names.pair(where, label, joint.base, joint.action)
+        names.frame(where, label, joint.cs)
+    for index, element in enumerate(view.force_elements):
+        _check_element(f"force_elements[{index}]", element, names)
+    driven: dict[tuple[str, bool], str] = {}
+    for index, driver in enumerate(view.drivers):
+        where = f"drivers[{index}]"
+        label = f"{DRIVER_LABELS[driver.kind]} 구동 ‘{driver.name}’"
+        moved = joints.get(driver.joint)
+        if moved is None:
+            raise ConditionError(f"{where}: {label}의 조인트 ‘{driver.joint}’이(가) 없습니다.")
+        allowed = DRIVERS_OF[moved.type]
+        if driver.kind not in allowed:
+            what = ", ".join(DRIVER_LABELS[one] for one in allowed) or "없음"
+            raise ConditionError(
+                f"{where}: {JOINT_LABELS[moved.type]} 조인트 ‘{moved.name}’은(는) "
+                f"{DRIVER_LABELS[driver.kind]} 구동을 받지 않습니다(받는 구동: {what})."
+            )
+        turning = driver.kind in ROTATION_KINDS
+        if (moved.name, turning) in driven:
+            raise ConditionError(
+                f"{where}: 조인트 ‘{moved.name}’의 {'회전' if turning else '미끄럼'}은 이미 "
+                f"구동 ‘{driven[(moved.name, turning)]}’이(가) 정합니다. 한 방향에는 구동을 "
+                "하나만 겁니다."
+            )
+        driven[(moved.name, turning)] = driver.name
+        _check_driver_unit(where, label, driver)
+        _check_time(where, label, driver, view)
+    for index, load in enumerate(view.body_loads):
+        where = f"body_loads[{index}]"
+        label = f"{BODY_LOAD_LABELS[load.type]} ‘{load.name}’"
+        names.part(where, label, load.body, ground=False)
+        names.frame(where, label, load.cs)
+        if all(not isinstance(one, str) for one in load.direction) and not any(
+            float(one) for one in load.direction
+        ):
+            raise ConditionError(f"{where}: {label}의 방향이 0입니다.")
+        _check_time(where, label, load, view)
+    drivers = {one.name for one in view.drivers}
+    for index, history in enumerate(view.histories):
+        where = f"histories[{index}]"
+        label = HISTORY_LABELS[history.type]
+        if history.type == "joint_reaction" and history.joint not in joints:
+            raise ConditionError(
+                f"{where}: {label}의 조인트 ‘{history.joint}’이(가) 없습니다."
+            )
+        if history.type == "driver_effort" and history.driver not in drivers:
+            raise ConditionError(f"{where}: {label}의 구동 ‘{history.driver}’이(가) 없습니다.")
+        if history.type == "body_motion":
+            names.part(where, label, history.body, ground=False)
+            if history.at:
+                names.frame(where, label, history.at)
+
+
+def _unique(key: str, items: list[Any]) -> None:
+    seen: dict[str, int] = {}
+    for index, one in enumerate(items):
+        if one.name in seen:
+            raise ConditionError(
+                f"{key}[{index}]: {_WHAT[key]} 이름 ‘{one.name}’이(가) 중복됩니다"
+                f"({key}[{seen[one.name]}])."
+            )
+        seen[one.name] = index
+
+
+class _Names:
+    """가리키는 파트 · 좌표계가 있나 — 모르면(도면을 못 보는 자리) 넘어간다."""
+
+    def __init__(
+        self, view: Conditions, bodies: list[str] | None, frames: list[str] | None
+    ) -> None:
+        self.parts = set(bodies) if bodies is not None else None
+        self.off = {one.name for one in view.body_settings if one.suppressed}
+        local = {one.name for one in view.coordinate_systems}
+        self.frames = local | set(frames) if frames is not None else None
+
+    def part(self, where: str, label: str, name: str, *, ground: bool = True) -> None:
+        if name == GROUND:
+            if not ground:
+                raise ConditionError(f"{where}: {label}은(는) 바닥(ground)에 걸 수 없습니다.")
+            return
+        if self.parts is not None and name not in self.parts:
+            raise ConditionError(
+                f"{where}: {label}의 파트 ‘{name}’이(가) 없습니다"
+                f"(존재하는 파트: {', '.join(sorted(self.parts)) or '없음'})."
+            )
+        if name in self.off:
+            raise ConditionError(
+                f"{where}: {label}의 파트 ‘{name}’은(는) 해석에서 제외되었습니다."
+            )
+
+    def pair(self, where: str, label: str, base: str, action: str) -> None:
+        if base == action:
+            raise ConditionError(
+                f"{where}: {label}의 기준 파트와 움직이는 파트가 같습니다(‘{base}’)."
+            )
+        self.part(where, label, base)
+        self.part(where, label, action)
+
+    def frame(self, where: str, label: str, name: str) -> None:
+        if not name:
+            raise ConditionError(f"{where}: {label}에 좌표계가 없습니다.")
+        if name in GLOBAL_FRAMES:
+            raise ConditionError(
+                f"{where}: {label}의 자리를 전역 좌표계로 둘 수 없습니다. 전역 좌표계의 "
+                "원점은 모델과 무관한 위치입니다. 좌표계를 만들어 지정하십시오."
+            )
+        if self.frames is not None and name not in self.frames:
+            raise ConditionError(
+                f"{where}: {label}의 좌표계 ‘{name}’이(가) 없습니다"
+                f"(정의된 좌표계: {', '.join(sorted(self.frames)) or '없음'})."
+            )
+
+
+def _check_element(where: str, element: Any, names: _Names) -> None:
+    label = f"{FORCE_ELEMENT_LABELS[element.type]} ‘{element.name}’"
+    names.pair(where, label, element.base, element.action)
+    if element.type == "spring_damper":
+        names.frame(where, f"{label}의 기준 쪽", element.base_at)
+        names.frame(where, f"{label}의 움직이는 쪽", element.action_at)
+        if element.cs or element.rotational_stiffness or element.rotational_damping:
+            raise ConditionError(
+                f"{where}: {label}에는 좌표계(cs) · 회전 강성 · 회전 감쇠를 적지 않습니다. "
+                "부싱의 칸입니다."
+            )
+        _scalar(where, label, "강성", element.stiffness, required=True)
+        _scalar(where, label, "감쇠", element.damping)
+        length = element.free_length
+        if isinstance(length, int | float) and length <= 0:
+            raise ConditionError(f"{where}: {label}의 자유 길이는 0보다 커야 합니다.")
+        return
+    names.frame(where, label, element.cs)
+    if element.base_at or element.action_at or element.free_length is not None:
+        raise ConditionError(
+            f"{where}: {label}에는 두 끝의 좌표계 · 자유 길이를 적지 않습니다. 스프링-댐퍼의 "
+            "칸입니다."
+        )
+    _vector(where, label, "강성", element.stiffness, required=True)
+    for title, value in (
+        ("감쇠", element.damping),
+        ("회전 강성", element.rotational_stiffness),
+        ("회전 감쇠", element.rotational_damping),
+    ):
+        _vector(where, label, title, value)
+
+
+def _scalar(where: str, label: str, title: str, value: Any, *, required: bool = False) -> None:
+    if value is None:
+        if required:
+            raise ConditionError(f"{where}: {label}에 {title}이(가) 없습니다.")
+        return
+    if isinstance(value, list | tuple):
+        raise ConditionError(f"{where}: {label}의 {title}은(는) 값 하나입니다.")
+    if isinstance(value, int | float) and value < 0:
+        raise ConditionError(f"{where}: {label}의 {title}은(는) 0 이상이어야 합니다.")
+
+
+def _vector(where: str, label: str, title: str, value: Any, *, required: bool = False) -> None:
+    if value is None:
+        if required:
+            raise ConditionError(f"{where}: {label}에 {title}이(가) 없습니다.")
+        return
+    if not isinstance(value, list | tuple) or len(value) != 3:
+        raise ConditionError(
+            f"{where}: {label}의 {title}은(는) X · Y · Z 성분 셋입니다(좌표계의 축)."
+        )
+    if any(isinstance(one, int | float) and one < 0 for one in value):
+        raise ConditionError(f"{where}: {label}의 {title}은(는) 0 이상이어야 합니다.")
+
+
+def _check_driver_unit(where: str, label: str, driver: Driver) -> None:
+    if driver.kind in ROTATION_UNITS:
+        allowed = ROTATION_UNITS[driver.kind]
+        if driver.unit and driver.unit not in allowed:
+            raise ConditionError(
+                f"{where}: {label}의 단위 ‘{driver.unit}’을(를) 읽지 못합니다"
+                f"(사용 가능: {', '.join(allowed)})."
+            )
+        return
+    own = _TRANSLATION_UNITS[driver.kind]
+    if driver.unit and driver.unit != own:
+        raise ConditionError(
+            f"{where}: {label}의 값은 {own}로 적습니다. 단위를 비우십시오(내보낼 때 내보내기 "
+            "단위계로 옮깁니다)."
+        )
+
+
+def _check_time(where: str, label: str, item: Driver | BodyLoad, view: Conditions) -> None:
+    """시간 배율 — 표나 곡선 하나. 0초에서 시작해 시간이 커지는 순서(곡선이면 시간 축 · 선형
+    보간 · 단위 없는 배율)."""
+    if item.curve and item.time_table:
+        raise ConditionError(
+            f"{where}: {label}에 시간별 배율 표와 곡선을 함께 적을 수 없습니다. 하나만 "
+            "적으십시오."
+        )
+    table: list[list[Any]] = item.time_table
+    what = f"{where}: {label}의 시간별 배율"
+    if item.curve:
+        curve = next((one for one in view.curves if one.name == item.curve), None)
+        if curve is None:
+            raise ConditionError(f"{where}: {label}의 곡선 ‘{item.curve}’이(가) 없습니다.")
+        if curve.x != "time" or curve.interpolation != "linear" or curve.unit:
+            raise ConditionError(
+                f"{where}: {label}에는 시간 축 · 선형 보간 · 단위 없는(배율) 곡선만 쓸 수 "
+                f"있습니다(곡선 ‘{curve.name}’)."
+            )
+        from app.core.conditions.curves import table_of
+
+        table = table_of(curve)
+        what = f"{where}: {label}의 곡선 ‘{curve.name}’(배율 곱)"
+    if not table:
+        return
+    _check_table(what, table, low=None, signed=True, axis="시간")
+    first = table[0][0]
+    if not isinstance(first, str) and first != 0:
+        raise ConditionError(f"{what}은(는) 0초에서 시작해야 합니다(지금 {float(first):g}초).")

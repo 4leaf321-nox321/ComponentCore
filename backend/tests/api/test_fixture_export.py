@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -1762,6 +1763,228 @@ def test_다물체_점_파일에_질량과_관성이_실린다(
         m_link = 2.68e-9 * 120 * 10 * 10
         assert link["mass"] == pytest.approx(m_link, rel=1e-6)
         assert link["center_of_mass"] == pytest.approx([60, 45, 5])
+
+
+#: ③ 2단계 — **답을 아는 기구 셋**(ADR 0014, 동역학 설계 8장). 모두 SECC(7850 kg/m³) 강체,
+#: mm · N · t 로 내보낸다. 판정은 `fixtures/simengbay/README.md` 의 「다물체」 절.
+_SECC_ALL = [_material("M-000138", ["전체"])]
+_MB_ANALYSIS: dict[str, Any] = {"type": "multibody"}
+
+#: ① **진자** — 막대(20 x 길이 x 10, 길이 방향 -Y)의 끝 ⌀8 구멍(원점, 관통 Z)에 바닥과 회전
+#: 조인트, 중력 -Y, 처음 3° 기울여 놓는다. 길이를 훑는다(200 · 150).
+PENDULUM: dict[str, Any] = {
+    "name": "동역학_진자",
+    "recipe": {
+        "params": {"길이": 200.0, "초기각": 3.0},
+        "nodes": [
+            {"id": "막대_원형", "op": "box", "length": 20, "width": "=길이", "height": 10,
+             "at": [0, "=10 - 길이 / 2", 5]},
+            {"id": "막대_구멍", "op": "hole", "target": "막대_원형", "at": [[0, 0]],
+             "diameter": 8},
+            {"id": "막대", "op": "transform", "target": "막대_구멍",
+             "rotate": [0, 0, "=초기각"]},
+            {"id": "진자", "op": "group", "targets": ["막대"]},
+        ],
+    },
+    "factors": [{"name": "길이", "mode": "list", "values": [200, 150]}],
+    "conditions": {
+        "schema_version": 2,
+        "units": {"system": "mm_n_tonne"},
+        "named_selections": [_face("피벗 구멍", {"kind": "cylinder", "radius": 4})],
+        "materials": _SECC_ALL,
+        "coordinate_systems": [{"name": "피벗", "on": "피벗 구멍"}],
+        "joints": [{"name": "피벗", "type": "revolute", "base": "ground", "action": "막대",
+                    "cs": "피벗"}],
+        "cases": [
+            {
+                "name": "흔들기",
+                "analysis": {**_MB_ANALYSIS, "end_time": 3.0, "output_count": 600,
+                             "max_time_step": 0.001},
+                "loads": [{"name": "중력", "type": "standard_earth_gravity",
+                           "direction": [0, -1, 0]}],
+                "histories": [
+                    {"type": "body_motion", "body": "막대"},
+                    {"type": "joint_reaction", "joint": "피벗"},
+                ],
+            }
+        ],
+    },
+}  # fmt: skip
+
+#: ② **슬라이더크랭크** — 크랭크(반지름 r) · 링크(120) · 피스톤, 층을 1 mm 씩 띄워 쌓았다.
+#: 구멍 ⌀8 의 원통면에 붙인 좌표계 셋(축 A · 핀 B · 핀 C)과 X 를 Z 로 둔 미끄럼 좌표계. 모터는
+#: 60 rpm 을 0.2 s 동안 0 에서 올린다. 반지름을 훑는다(40 · 30) — 핀 자리가 설계점마다
+#: 따라간다.
+SLIDER_CRANK: dict[str, Any] = {
+    "name": "동역학_슬라이더크랭크",
+    "recipe": {
+        "params": {"반지름": 40.0, "회전수": 60.0},
+        "nodes": [
+            {"id": "크랭크_원형", "op": "box", "length": "=반지름 + 20", "width": 20,
+             "height": 10, "at": ["=반지름 / 2", 0, 5]},
+            {"id": "크랭크", "op": "hole", "target": "크랭크_원형",
+             "at": [[0, 0], ["=반지름", 0]], "diameter": 8},
+            {"id": "링크_원형", "op": "box", "length": 140, "width": 16, "height": 10,
+             "at": ["=반지름 + 60", 0, 16]},
+            {"id": "링크", "op": "hole", "target": "링크_원형",
+             "at": [["=반지름", 0], ["=반지름 + 120", 0]], "diameter": 8},
+            {"id": "피스톤_원형", "op": "box", "length": 30, "width": 30, "height": 10,
+             "at": ["=반지름 + 120", 0, 27]},
+            {"id": "피스톤", "op": "hole", "target": "피스톤_원형",
+             "at": [["=반지름 + 120", 0]], "diameter": 8},
+            {"id": "기구", "op": "group", "targets": ["크랭크", "링크", "피스톤"]},
+        ],
+    },
+    "factors": [{"name": "반지름", "mode": "list", "values": [40, 30]}],
+    "conditions": {
+        "schema_version": 2,
+        "units": {"system": "mm_n_tonne"},
+        "named_selections": [
+            _face("크랭크 축구멍", {"kind": "cylinder", "body": "크랭크", "near": [0, 0, 5],
+                                 "limit": 1}),
+            _face("크랭크 핀구멍", {"kind": "cylinder", "body": "링크",
+                                 "near": ["=반지름", 0, 16], "limit": 1}),
+            _face("피스톤 핀구멍", {"kind": "cylinder", "body": "피스톤",
+                                 "near": ["=반지름 + 120", 0, 27], "limit": 1}),
+        ],
+        "materials": _SECC_ALL,
+        "coordinate_systems": [
+            {"name": "축A", "on": "크랭크 축구멍"},
+            {"name": "핀B", "on": "크랭크 핀구멍"},
+            {"name": "핀C", "on": "피스톤 핀구멍"},
+            {"name": "미끄럼축", "origin": ["=반지름 + 120", 0, 27], "x_axis": [0, 1, 0],
+             "y_axis": [0, 0, 1]},
+        ],
+        "curves": [{"name": "올리기", "x": "time", "points": [[0, 0], [0.2, 1]]}],
+        "joints": [
+            {"name": "크랭크 축", "type": "revolute", "base": "ground", "action": "크랭크",
+             "cs": "축A"},
+            {"name": "크랭크 핀", "type": "revolute", "base": "크랭크", "action": "링크",
+             "cs": "핀B"},
+            {"name": "피스톤 핀", "type": "revolute", "base": "링크", "action": "피스톤",
+             "cs": "핀C"},
+            {"name": "미끄럼", "type": "translational", "base": "ground", "action": "피스톤",
+             "cs": "미끄럼축"},
+        ],
+        "cases": [
+            {
+                "name": "돌리기",
+                "analysis": {**_MB_ANALYSIS, "end_time": 2.2, "output_count": 1100,
+                             "max_time_step": 0.0005},
+                "drivers": [{"name": "모터", "joint": "크랭크 축", "kind": "angular_velocity",
+                             "value": "=회전수", "unit": "rpm", "curve": "올리기"}],
+                "histories": [
+                    {"type": "body_motion", "body": "피스톤"},
+                    {"type": "driver_effort", "driver": "모터"},
+                    {"type": "joint_reaction", "joint": "크랭크 핀"},
+                ],
+            }
+        ],
+    },
+}  # fmt: skip
+
+#: ③ **비대칭 회전체 — 곱관성의 부호**(SimEngBay 의 부탁, 2026-11-28). 축(10 x 10 x 100, Z)
+#: 꼭대기에 팔(50 x 10 x 10, +X)을 붙인 ㄱ자를 바닥에 회전 조인트로 세워 10 rad/s 로 돌린다
+#: (0.5 s 동안 0 에서 올린다). ∫xz dm 이 0 이 아니라 조인트의 반력 모멘트가 그 부호를 드러낸다.
+ROTOR: dict[str, Any] = {
+    "name": "동역학_비대칭회전체",
+    "recipe": {
+        "params": {},
+        "nodes": [
+            {"id": "축", "op": "box", "length": 10, "width": 10, "height": 100,
+             "at": [0, 0, 50]},
+            {"id": "팔", "op": "box", "length": 50, "width": 10, "height": 10,
+             "at": [30, 0, 95]},
+            {"id": "회전체", "op": "union", "targets": ["축", "팔"]},
+            {"id": "조립", "op": "group", "targets": ["회전체"]},
+        ],
+    },
+    "factors": [],
+    "conditions": {
+        "schema_version": 2,
+        "units": {"system": "mm_n_tonne"},
+        "materials": _SECC_ALL,
+        "coordinate_systems": [{"name": "회전축", "origin": [0, 0, 0]}],
+        "curves": [{"name": "올리기", "x": "time", "points": [[0, 0], [0.5, 1]]}],
+        "joints": [{"name": "회전", "type": "revolute", "base": "ground", "action": "회전체",
+                    "cs": "회전축"}],
+        "cases": [
+            {
+                "name": "돌리기",
+                "analysis": {**_MB_ANALYSIS, "end_time": 2.0, "output_count": 400,
+                             "max_time_step": 0.001},
+                "drivers": [{"name": "모터", "joint": "회전", "kind": "angular_velocity",
+                             "value": 10, "curve": "올리기"}],
+                "histories": [{"type": "joint_reaction", "joint": "회전"}],
+            }
+        ],
+    },
+}  # fmt: skip
+
+
+def _frame(point: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(one for one in point["coordinate_systems"] if one["name"] == name)
+
+
+def test_다물체_픽스처_셋_진자_슬라이더크랭크_비대칭회전체(
+    client: TestClient, member: Signed, export_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """판정은 README 「다물체」 — 여기서는 점 파일이 그 판정을 셀 값을 싣는지 본다."""
+    monkeypatch.setattr(get_settings(), "doe_conditions_v2", True)
+    g = 9806.65  # mm/s²
+
+    # ① 진자 — 점 파일의 질량 · 관성으로 주기 T = 2π √(I_O / (m g d)), I_O = I_G + m d².
+    folder = _export(client, member, export_root, PENDULUM)
+    for point, period in zip(_points(folder), (0.716168, 0.61632), strict=True):
+        (bar,) = point["bodies"]
+        pivot = _frame(point, "피벗")
+        # 구멍 원통면에 붙인 좌표계 — 원점은 축 위 깊이 가운데, Z 는 구멍 축.
+        assert (pivot["origin"], pivot["z"]) == ([0.0, 0.0, 5.0], [0.0, 0.0, 1.0])
+        d = math.dist(bar["center_of_mass"][:2], pivot["origin"][:2])
+        i_o = bar["inertia"][2] + bar["mass"] * d**2
+        got = 2 * math.pi * math.sqrt(i_o / (bar["mass"] * g * d))
+        assert got == pytest.approx(period, rel=1e-5)
+        conditions = point["conditions"]
+        assert conditions["joints"][0]["cs"] == "피벗"
+        assert conditions["cases"][0]["loads"][0]["direction"] == [0, -1, 0]
+        assert point["unresolved"] == []
+    _keep(folder)
+
+    # ② 슬라이더크랭크 — 핀 자리가 반지름을 따라간다. 모터는 적힌 rpm 그대로, 곡선은 표로.
+    folder = _export(client, member, export_root, SLIDER_CRANK)
+    for point, r in zip(_points(folder), (40, 30), strict=True):
+        assert _frame(point, "축A")["origin"] == [0.0, 0.0, 5.0]
+        assert _frame(point, "핀B")["origin"] == [float(r), 0.0, 16.0]
+        assert _frame(point, "핀C")["origin"] == [float(r + 120), 0.0, 27.0]
+        assert _frame(point, "미끄럼축")["z"] == [1.0, 0.0, 0.0]
+        assert [one["name"] for one in point["bodies"]] == ["크랭크", "링크", "피스톤"]
+        (motor,) = point["conditions"]["cases"][0]["drivers"]
+        assert (motor["value"], motor["unit"], motor["time_table"]) == (
+            60,
+            "rpm",
+            [[0, 0], [0.2, 1]],
+        )
+        link = point["bodies"][1]
+        assert link["center_of_mass"] == pytest.approx([r + 60, 0, 16], abs=1e-9)
+        assert point["unresolved"] == []
+    _keep(folder)
+
+    # ③ 비대칭 회전체 — 관성 텐서(비대각 = -∫(x-x̄)(z-z̄) dm). 원점 기준으로 옮기면
+    # T_O,xz = T_G,xz - m x̄ z̄ = -∫xz dm = -ρ · 5000 · 30 · 95.
+    folder = _export(client, member, export_root, ROTOR)
+    (point,) = _points(folder)
+    (rotor,) = point["bodies"]
+    m = 7.85e-9 * 15000
+    assert rotor["mass"] == pytest.approx(m, rel=1e-6)
+    assert rotor["center_of_mass"] == pytest.approx([10, 0, 65], abs=1e-9)
+    assert rotor["inertia"][5] == pytest.approx(-0.035325, rel=1e-6)
+    x_g, _, z_g = rotor["center_of_mass"]
+    t_o_xz = rotor["inertia"][5] - rotor["mass"] * x_g * z_g
+    assert t_o_xz == pytest.approx(-7.85e-9 * 5000 * 30 * 95, rel=1e-6)
+    # 정속 10 rad/s 에서 조인트가 회전체에 거는 모멘트(몸에 붙은 축) — (0, T_O,xz ω², 0).
+    assert t_o_xz * 10**2 == pytest.approx(-11.18625, rel=1e-6)
+    assert point["unresolved"] == []
+    _keep(folder)
 
 
 def test_조건_픽스처를_실제_내보내기로_만든다(

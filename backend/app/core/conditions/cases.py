@@ -45,11 +45,14 @@ from pydantic import Field
 from app.core.conditions.analysis import Analysis
 from app.core.conditions.common import Base, ConditionError
 from app.core.conditions.loads import Constraint, Initial, Load
+from app.core.conditions.mechanism import CASE_FIELDS as MECHANISM_CASE_FIELDS
+from app.core.conditions.mechanism import BodyLoad, Driver, History
 from app.core.conditions.registry import ANALYSES, analyses_with
 from app.core.conditions.steps import used_in
 
-#: 케이스마다 적는 칸 — 나머지는 공유다.
-CASE_FIELDS = ("analysis", "constraints", "loads", "initial")
+#: 케이스마다 적는 칸 — 나머지는 공유다. 구동 · 바디 외력 · 시간 이력은 다물체(③)만 쓰고, 다른
+#: 종류의 한 벌에서는 내보내지 않는다(`model._resolved`).
+CASE_FIELDS = ("analysis", "constraints", "loads", "initial", *MECHANISM_CASE_FIELDS)
 
 #: 케이스가 여럿인 조건을 내보내려 할 때 — 받는 쪽이 v2 를 받으면 연다(설계 9장).
 MULTI_CASE_BLOCKED = (
@@ -87,6 +90,9 @@ class Case(Base):
     constraints: list[Constraint] = Field(default_factory=list)
     loads: list[Load] = Field(default_factory=list)
     initial: list[Initial] = Field(default_factory=list)
+    drivers: list[Driver] = Field(default_factory=list)
+    body_loads: list[BodyLoad] = Field(default_factory=list)
+    histories: list[History] = Field(default_factory=list)
 
 
 def check_cases(cases: list[Case], top: list[str], version: int) -> None:

@@ -2010,7 +2010,9 @@ def _region_definitions(conditions: dict[str, Any] | None) -> list[dict[str, Any
     """
     names = (conditions or {}).get("named_selections") or []
     if not names:
-        return None
+        # 다물체(③)에는 면 구속 · 면 하중이 없다 — 기본 영역(바닥 고정 · 볼트 구멍)은 뜻이
+        # 없고, 구멍이 없는 기구에는 「못 풀었다」 만 남는다.
+        return [] if condition_model.is_multibody(conditions) else None
     # **바디 이름표는 면으로 풀지 않는다.** 영역은 면의 지문이고 바디는 덩어리다 — 섞으면
     # 바디마다 「못 풀었다」 가 하나씩 쌓이고, 그 표가 「이 점을 해석에 쓸 수 있나」 를
     # 말하는 자리라 못 믿게 된다. 바디 그룹은 점마다 `bodies[]` 의 줄로 따로 싣는다

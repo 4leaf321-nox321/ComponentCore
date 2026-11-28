@@ -270,4 +270,11 @@ def filled(out: dict[str, Any]) -> dict[str, Any]:
             if use is TIME_USE and curve.get("x") == "step":
                 table = steps.step_to_time(table, step_ends)
             load[use.field] = table
+    # 다물체(③)의 구동 · 바디 외력 — 시간 곡선은 시간별 배율 표로(받는 쪽은 표 한 모양만
+    # 받는다).
+    for key in ("drivers", "body_loads"):
+        for item in out.get(key) or []:
+            name = item.pop("curve", "")
+            if name and name in by_name:
+                item["time_table"] = table_of(by_name[name])
     return out

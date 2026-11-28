@@ -9,7 +9,7 @@ from typing import Any
 from app.core import units as unit_systems
 from app.core.conditions.analysis import _ANALYSIS_INTRO, ANALYSIS_NOTES, Analysis
 from app.core.conditions.bodies import BodyMesh, BodySetting, MeshHint
-from app.core.conditions.common import INPUT_SYSTEM, Units
+from app.core.conditions.common import INPUT_SYSTEM, Base, Units
 from app.core.conditions.contacts import CONTACT_NOTES, Contact
 from app.core.conditions.curves import TIME_USE, USES, Curve
 from app.core.conditions.loads import (
@@ -22,6 +22,16 @@ from app.core.conditions.loads import (
     Constraint,
     Initial,
     Load,
+)
+from app.core.conditions.mechanism import (
+    DRIVERS_OF,
+    GROUND,
+    ROTATION_UNITS,
+    BodyLoad,
+    Driver,
+    ForceElement,
+    History,
+    Joint,
 )
 from app.core.conditions.model import (
     CONSTRAINT_ACCEPTS,
@@ -163,5 +173,34 @@ def spec() -> dict[str, Any]:
             # 종류마다 받는 선택 그룹 — `[{entity, kind?}]`. 없는 종류는 대상이 없다.
             "accepts": one.get("accepts", {}),
         }
+
+    # 기구(다물체 ③, ADR 0014) — 공유 「연결」(조인트 · 힘 요소)과 케이스 칸(구동 · 바디 외력 ·
+    # 시간 이력). 다물체 케이스에서만 쓴다. 조인트가 받는 구동 · 회전 구동의 단위를 함께 준다.
+    def _list(label: str, model: type[Base]) -> dict[str, Any]:
+        schema = model.model_json_schema()
+        return {
+            "label": label,
+            "fields": schema.get("properties", {}),
+            "required": schema.get("required", []),
+        }
+
+    out["mechanism"] = {
+        "label": "기구",
+        "intro": "다물체 동역학 해석에서 파트를 조인트로 잇고, 구동과 힘 요소를 겁니다. "
+        "자리와 축은 좌표계로 지정합니다(원점이 자리, Z축이 회전축 또는 미끄럼 방향).",
+        "only_for": ["multibody"],
+        "ground": GROUND,
+        "shared": {
+            "joints": _list("조인트", Joint),
+            "force_elements": _list("힘 요소", ForceElement),
+        },
+        "case": {
+            "drivers": _list("구동", Driver),
+            "body_loads": _list("바디 외력", BodyLoad),
+            "histories": _list("시간 이력", History),
+        },
+        "drivers_of": {kind: list(ones) for kind, ones in DRIVERS_OF.items()},
+        "rotation_units": {kind: list(ones) for kind, ones in ROTATION_UNITS.items()},
+    }
     out["entities"] = ["face", "edge", "vertex", "body"]
     return out

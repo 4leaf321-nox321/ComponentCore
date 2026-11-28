@@ -292,7 +292,35 @@ def convert(value: float, unit: str, system: str) -> tuple[float, str, bool]:
     return made, (target.names.get(field or "") or unit), True
 
 
-def declaration(system: str) -> dict[str, Any]:
-    """조건에 싣는 **단위계 선언** — 받는 쪽이 「무슨 계로 푼 값인가」 를 읽을 곳."""
+#: **다물체(③)만 쓰는 이름** — 질량 · 관성 · 속도 · 감쇠 · 회전 강성 · 회전 감쇠. 구조 해석의
+#: 선언에는 싣지 않는다(내보낸 폴더가 지금과 같게 — 받는 쪽이 모르는 이름이 늘지 않는다).
+_MECHANISM_NAMES: dict[str, dict[str, str]] = {
+    "mm_n_tonne": {
+        "velocity": "mm/s",
+        "inertia": "tonne*mm^2",
+        "damping": "N.s/mm",
+        "rotational_stiffness": "N*mm/rad",
+        "rotational_damping": "N*mm*s/rad",
+    },
+    "si": {
+        "velocity": "m/s",
+        "inertia": "kg*m^2",
+        "damping": "N.s/m",
+        "rotational_stiffness": "N*m/rad",
+        "rotational_damping": "N*m*s/rad",
+    },
+}
+
+
+def mechanism_names(system: str) -> dict[str, str]:
+    """그 계의 이름 전부 + 다물체의 이름."""
     target = system_of(system)
-    return {"system": target.key, "label": target.label, **target.names}
+    return {**target.names, **_MECHANISM_NAMES[target.key]}
+
+
+def declaration(system: str, *, mechanism: bool = False) -> dict[str, Any]:
+    """조건에 싣는 **단위계 선언** — 받는 쪽이 「무슨 계로 푼 값인가」 를 읽을 곳. 다물체면
+    그쪽 이름을 더한다(`mechanism_names`)."""
+    target = system_of(system)
+    names = mechanism_names(target.key) if mechanism else target.names
+    return {"system": target.key, "label": target.label, **names}

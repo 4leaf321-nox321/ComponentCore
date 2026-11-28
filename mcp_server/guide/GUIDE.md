@@ -552,11 +552,22 @@ DB 에(`save_test_preset`) 둔다 — 같은 모양이다. 프리셋은 시편 �
    메시지가 `cases[1].loads: …` 처럼 자리를 짚는다. 케이스가 **하나**면 지금과 똑같이 내보내지고, **둘 이상**이면 해석
    쪽이 v2 를 받을 때까지 DOE 를 만들 때 막힌다 — 사용자가 따로 요청하지 않으면 케이스를 쓰지 말고 v1 로 적는다.
    화면은 케이스 탭으로 연다.
-10. **다물체 동역학**(`analysis.type: "multibody"` — 만드는 중, 조인트 · 구동은 아직 없다) — 해석 케이스에서만 쓰고,
-   다른 종류의 케이스와 한 조건에 섞거나 잇지 않는다. 받는 것은 중력 · 초기 속도뿐이다(면 구속 · 면 하중 · 접촉은
-   거절). 설정이 없는 파트는 강체다 — `behavior: "deformable"` · 시트 바디는 거절되고, 해석에서 빼지 않은 파트마다 밀도가
-   있는 물성이 있어야 한다. `end_time` 필수, `output_count` · `max_time_step`(s). 점 파일 `bodies[]` 에 질량 · 무게중심 ·
-   관성이 실린다(`mass_units`). 받는 해석기가 아직 없어 DOE 가 막힌다 — 사용자가 따로 요청하지 않으면 쓰지 않는다.
+10. **다물체 동역학**(`analysis.type: "multibody"`) — 해석 케이스에서만 쓰고, 다른 종류의 케이스와 한 조건에 섞거나 잇지
+   않는다. 받는 하중은 중력, 초기조건은 초기 속도뿐이다(면 구속 · 면 하중 · 접촉은 거절). 설정이 없는 파트는 강체다 —
+   `behavior: "deformable"` · 시트 바디는 거절되고, 해석에서 빼지 않은 파트마다 밀도가 있는 물성이 있어야 한다. `end_time`
+   필수, `output_count` · `max_time_step`(s).
+   - 공유: `joints`(`{name, type: fixed|revolute|translational|cylindrical|spherical, base, action, cs}` — `base` · `action` 은
+     파트 이름 또는 `"ground"`, `cs` 는 조건의 좌표계: 원점이 자리, Z 가 회전축 · 미끄럼 방향. 구멍의 원통면 그룹에 붙인
+     좌표계(`{"name", "on": "<원통면 그룹>"}`)가 축 위에 선다), `force_elements`(스프링-댐퍼 `{type: "spring_damper", base, action,
+     base_at, action_at, stiffness N/mm, damping, free_length, preload}` · 부싱 `{type: "bushing", base, action, cs, stiffness:
+     [x, y, z], rotational_stiffness: [x, y, z] N·mm/rad, …}`).
+   - 케이스: `drivers`(`{name, joint, kind: angle|angular_velocity|angular_acceleration|displacement|velocity|acceleration,
+     value, unit, curve}` — 회전은 `unit` 으로 deg · rad · rpm …, 미끄럼은 mm · mm/s · mm/s² 로 적고 `unit` 을 비운다. 값 =
+     `value` × 시간 곡선(`curves` 의 `x: "time"` 배율, 0 s 에서 시작). 정지에서 속도를 바로 걸지 말고 0 에서 올리는 곡선을
+     준다), `body_loads`(`{name, type: force|torque, body, cs, magnitude, direction, curve}` — 그 좌표계 원점에),
+     `histories`(`{type: joint_reaction, joint}` · `{type: driver_effort, driver}` · `{type: body_motion, body, at}`).
+   - 전역 좌표계를 조인트 · 힘 요소의 자리로 쓰지 않는다(거절) — 좌표계를 만든다. 점 파일 `bodies[]` 에 질량 · 무게중심 ·
+     관성(관성 텐서, `mass_units`)이 실린다. 받는 해석기가 아직 없어 DOE 가 막힌다 — 사용자가 따로 요청하지 않으면 쓰지 않는다.
 
 ### 조건을 실어 DOE 로 — 끝에서 끝까지
 
