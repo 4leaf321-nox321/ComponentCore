@@ -1429,3 +1429,25 @@ describe('다물체 기구', () => {
     expect(out.cases[0].drivers).toEqual([{ name: '구동 1', kind: 'angular_velocity', joint: '조인트 1', unit: 'rpm' }])
   })
 })
+
+test('케이스가 없는 조건에서 다물체를 고르면 해석 케이스로 나누는 단추가 보인다', async () => {
+  schemaNow = {
+    ...SCHEMA,
+    analysis: { properties: { type: { enum: ['modal', 'static', 'multibody'] }, end_time: { type: 'number' } } },
+    mechanism: MECHANISM_SPEC,
+  }
+  try {
+    render(<ConditionsPanel recipe={RECIPE} value={null} onSave={vi.fn()} />)
+    await waitFor(() => screen.getByText('면 찍기'))
+    fireEvent.click(screen.getAllByRole('button', { name: '해석 설정' })[0])
+    const dialog = await screen.findByRole('dialog', { name: '해석 설정' })
+    const type = within(dialog).getAllByRole('combobox')[0]
+    fireEvent.click(type)
+    fireEvent.click(await screen.findByRole('option', { name: /multibody/ }))
+    expect(within(dialog).getByText(/다물체 동역학은 해석 케이스에서 지정합니다/)).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: '해석 케이스로 나누기' }))
+    expect(within(screen.getByRole('tablist', { name: '해석 케이스 목록' })).getByRole('tab', { name: '케이스 1' })).toBeInTheDocument()
+  } finally {
+    schemaNow = SCHEMA
+  }
+})

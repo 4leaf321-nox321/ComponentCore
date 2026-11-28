@@ -1125,12 +1125,18 @@ export function ConditionsPanel({ recipe, value, onSave, saving, defaultSystem }
                 onChange={(next) => setEditing({ ...editing, item: next })}
               />
             )}
-            {editing.group === 'analysis' && String(editing.item.type ?? '') === 'static' && cases.length === 0 && (
+            {editing.group === 'analysis' && ['static', 'multibody'].includes(String(editing.item.type ?? '')) && cases.length === 0 && (
               <div className="bg-muted/40 space-y-2 rounded px-2 py-2 text-xs">
-                <p className="text-muted-foreground">
-                  하중 단계, 시간별 배율, 수렴 제어, 출력 요청은 해석 케이스에서 지정합니다. 지금 조건을 케이스 하나로 나누면 지정할 수 있습니다.
-                  나누어도 해석은 바뀌지 않습니다.
-                </p>
+                {String(editing.item.type) === 'multibody' ? (
+                  <p className="text-muted-foreground">
+                    다물체 동역학은 해석 케이스에서 지정합니다. 지금 조건을 케이스 하나로 나눈 뒤 조인트와 구동을 지정하십시오.
+                  </p>
+                ) : (
+                  <p className="text-muted-foreground">
+                    하중 단계, 시간별 배율, 수렴 제어, 출력 요청은 해석 케이스에서 지정합니다. 지금 조건을 케이스 하나로 나누면 지정할 수 있습니다.
+                    나누어도 해석은 바뀌지 않습니다.
+                  </p>
+                )}
                 <Button
                   type="button"
                   variant="outline"
