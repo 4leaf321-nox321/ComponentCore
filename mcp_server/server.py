@@ -3,7 +3,9 @@
 플랫폼이 AI 를 부르지 않는다. AI(Claude Code · Claude Desktop · 다른 클라이언트)가 이 서버를
 도구로 물고, 사용자의 **개인 토큰(PAT)** 으로 백엔드에 붙는다 — 검증도 권한도 백엔드가 한다.
 여기에 규칙을 두면 「MCP 로는 되는데 화면에서는 안 되는」 상태가 생기고, 그때 어느 쪽이 맞는지
-알 방법이 없다.
+알 방법이 없다. **좁히는 것은 둘** — 위험 도구(`DESTRUCTIVE_TOOLS`)는 MCP 로는 시스템 관리자만,
+도구 인자가 주소를 바꾸면(`..` · `?` · `#` · `/`) 요청을 보내지 않는다(`guards.py`, 붙이는 한
+자리 `_GuardedMCP`).
 
 ## 도구가 몇 개뿐인 이유
 
@@ -39,10 +41,12 @@ from pathlib import PureWindowsPath
 from typing import Any
 from urllib.parse import urlencode
 
+import guards
 import httpx
 import ontology  # 기준정보(온톨로지) 도구 — SP 에서 옮긴 것(옆 파일)
 import ontology_links  # noqa: F401  (부품 · 지그의 「기준정보」 칸 — 불러야 모인다)
 from backend_errors import rejected
+from guards import seg as _seg
 from mcp.server.fastmcp import Context, FastMCP, Image
 
 API_BASE = os.environ.get("PLATFORM_API_BASE", "http://127.0.0.1:8060").rstrip("/")
@@ -86,7 +90,24 @@ DESTRUCTIVE_TOOLS = frozenset(
     }
 )
 
-mcp = FastMCP(
+
+class _GuardedMCP(FastMCP):
+    """도구를 붙이는 **한 자리** — `@mcp.tool()` 도 `ontology.register` 도 여기를 지난다.
+
+    붙이면서 두 울타리(`guards.py`)를 두른다: 인자가 주소를 바꾸면 요청 없이 보통 오류로
+    (`paths_guarded`), 위험 도구는 MCP 로는 시스템 관리자만(`admin_only`) — 설명 끝에도 그것을
+    적는다. 도구마다 감싸면 새 도구를 넣은 사람이 그 한 줄을 잊는다."""
+
+    def add_tool(self, fn: Any, *args: Any, **kwargs: Any) -> None:
+        if fn.__name__ in DESTRUCTIVE_TOOLS and not kwargs.get("description"):
+            kwargs["description"] = (fn.__doc__ or "").rstrip() + guards.ADMIN_ONLY_NOTE
+        guarded = guards.paths_guarded(
+            guards.admin_only(fn, DESTRUCTIVE_TOOLS, lambda ctx: _get(ctx, "/api/auth/me"))
+        )
+        super().add_tool(guarded, *args, **kwargs)
+
+
+mcp = _GuardedMCP(
     os.environ.get("APP_SLUG", "compcore"),
     json_response=_JSON_RESPONSE,
     instructions=(
@@ -154,7 +175,8 @@ def _unwrap(response: httpx.Response) -> Any:
 
 
 def _client(timeout: float) -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url=API_BASE, timeout=timeout, transport=_TRANSPORT)
+    """모든 요청이 지나는 클라이언트 — 보내기 전에 경로를 본다(`guards.GuardedClient`)."""
+    return guards.GuardedClient(base_url=API_BASE, timeout=timeout, transport=_TRANSPORT)
 
 
 def _unreachable(path: str, failure: httpx.HTTPError) -> dict[str, Any]:
@@ -214,26 +236,35 @@ async def _get(ctx: Context, path: str, params: dict[str, Any] | None = None) ->
 
 
 async def _post(
-    ctx: Context, path: str, json_body: Any = None, *, timeout: float = 120
+    ctx: Context,
+    path: str,
+    json_body: Any = None,
+    *,
+    timeout: float = 120,
+    params: dict[str, Any] | None = None,
 ) -> Any:
     """`timeout` — 서버가 오래 붙잡는 요청(`/doe/run` · `/doe/{id}/wait`)은 그 시간보다 길게.
     짧으면 서버가 기다리는 도중에 우리가 먼저 끊는다(120 초에 끊어 300 초짜리 기다림을 못
     받던 적이 있다)."""
     try:
         async with _client(timeout) as client:
-            response = await client.post(path, json=json_body, headers=_forward_headers(ctx))
+            response = await client.post(
+                path, json=json_body, params=params, headers=_forward_headers(ctx)
+            )
     except httpx.HTTPError as failure:
         return _unreachable(path, failure)
     return _unwrap(response)
 
 
 async def _post_bytes(
-    ctx: Context, path: str, json_body: Any = None
+    ctx: Context, path: str, json_body: Any = None, *, params: dict[str, Any] | None = None
 ) -> bytes | dict[str, Any]:
     """파일로 오는 답(PNG 등) — 성공이면 바이트, 실패면 `_unwrap` 과 같은 오류 봉투."""
     try:
         async with _client(120) as client:
-            response = await client.post(path, json=json_body, headers=_forward_headers(ctx))
+            response = await client.post(
+                path, json=json_body, params=params, headers=_forward_headers(ctx)
+            )
     except httpx.HTTPError as failure:
         return _unreachable(path, failure)
     if response.status_code >= 400:
@@ -282,7 +313,7 @@ async def _wait_job(ctx: Context, job: Any) -> Any:
             )
             return current
         await asyncio.sleep(1.0)
-        current = await _get(ctx, f"/api/jobs/{job['id']}")
+        current = await _get(ctx, f"/api/jobs/{_seg(job['id'])}")
         # 오류 봉투는 {"error": "..."} 뿐이고 작업 응답은 `"error": null` 칸을 **늘** 든다 —
         # `"error" in current` 로 가르면 running 인 작업을 오류로 잘못 읽는다(실측).
         if not isinstance(current, dict) or "kind" not in current:
@@ -430,7 +461,7 @@ async def recipe_schema(ctx: Context) -> Any:
     저장 템플릿의 **레시피 본문은 여기 없다**(목록이 무거워진다) — `template_recipe(id)` 로
     받는다."""
     schema = await _get(ctx, "/api/cad/recipe/schema")
-    saved = await _get(ctx, "/api/templates?limit=50")
+    saved = await _get(ctx, "/api/templates", {"limit": 50})
     if isinstance(schema, dict) and isinstance(saved, dict):
         schema["saved_templates"] = [
             {
@@ -450,7 +481,7 @@ async def recipe_schema(ctx: Context) -> Any:
 async def template_recipe(ctx: Context, template_id: str) -> Any:
     """저장된 템플릿의 **레시피 본문**. `recipe_schema` 의 `saved_templates` 에서 고른 id 로
     받아서, 치수를 고쳐 `create_work` · `save_version` 에 넣는다."""
-    return await _get(ctx, f"/api/templates/{template_id}")
+    return await _get(ctx, f"/api/templates/{_seg(template_id)}")
 
 
 @mcp.tool()
@@ -616,10 +647,10 @@ async def recipe_drawing(
         "note": note,
         "node": node_id,
     }
-    summary = await _post(ctx, "/api/cad/recipe/drawing?format=json", body)
+    summary = await _post(ctx, "/api/cad/recipe/drawing", body, params={"format": "json"})
     if not isinstance(summary, dict) or "error" in summary:
         return summary
-    picture = await _post_bytes(ctx, "/api/cad/recipe/drawing?format=png", body)
+    picture = await _post_bytes(ctx, "/api/cad/recipe/drawing", body, params={"format": "png"})
     if isinstance(picture, dict):
         return [summary, picture]
     return [summary, Image(data=picture, format="png")]
@@ -688,7 +719,9 @@ async def patch_work(
     바꾼 뒤 따로 `jig_check` 를 부르지 않아도 된다. `ok` 가 거짓이면 `hits` 의 요소를 다시
     옮긴다. 조립 작업에 그린 노드를 섞었으면 `warning` 이 붙는다(`create_work` 참고)."""
     version = await _post(
-        ctx, f"/api/works/{work_id}/patch", {"ops": ops, "note": note or "AI 가 부분 수정"}
+        ctx,
+        f"/api/works/{_seg(work_id)}/patch",
+        {"ops": ops, "note": note or "AI 가 부분 수정"},
     )
     if not isinstance(version, dict) or "error" in version:
         return version
@@ -699,7 +732,7 @@ async def patch_work(
         "recipe": version.get("recipe"),
         "evaluation": _slim_job(evaluation),
     }
-    checked = _slim_jig_check(await _post(ctx, f"/api/works/{work_id}/jig-check", {}))
+    checked = _slim_jig_check(await _post(ctx, f"/api/works/{_seg(work_id)}/jig-check", {}))
     if checked is not None:
         out["jig_interference"] = checked
     warning = await _assembly_note(ctx, work_id, version.get("recipe"))
@@ -726,7 +759,7 @@ async def jig_check(ctx: Context, work_id: str, recipe: dict[str, Any] | None = 
     지그를 만들 때의 것을 생성기 좌표계로 놓는다(높이는 레시피의 `받침_높이`). `recipe` 를
     주면 저장하지 않고 그것을 본다 — 고치기 전에 미리 확인할 때. 아무것도 저장하지 않는다.
     제품 자리를 모르면(손으로 그린 지그 · 낙하 지그) `available: false` 와 까닭."""
-    report = await _post(ctx, f"/api/works/{work_id}/jig-check", {"recipe": recipe})
+    report = await _post(ctx, f"/api/works/{_seg(work_id)}/jig-check", {"recipe": recipe})
     if not isinstance(report, dict) or "error" in report or not report.get("available"):
         return report
     return _slim_jig_check(report)
@@ -748,7 +781,7 @@ async def place_on(
     min|max). 경계 상자로 맞추므로 닿는 면이 평면일 때 정확하다. translate 를 계산해
     새 버전으로 저장하고 값을 돌려준다. 부품 + 생성된 지그는 `assemble_jig_on_part` 가
     더 정확하다."""
-    got = await _get(ctx, f"/api/works/{work_id}")
+    got = await _get(ctx, f"/api/works/{_seg(work_id)}")
     if not isinstance(got, dict) or "error" in got:
         return got
     current = got.get("current") or {}
@@ -890,12 +923,14 @@ async def set_conditions(
 
     새 버전을 만들지 않는다 — 도면이 안 바뀌었으니까. `number` 를 안 주면 현재 버전."""
     if number is None:
-        got = await _get(ctx, f"/api/works/{work_id}")
+        got = await _get(ctx, f"/api/works/{_seg(work_id)}")
         if not isinstance(got, dict) or "error" in got:
             return got
         number = got["current_version"]
     return await _put(
-        ctx, f"/api/works/{work_id}/versions/{number}/conditions", {"conditions": conditions}
+        ctx,
+        f"/api/works/{_seg(work_id)}/versions/{_seg(number)}/conditions",
+        {"conditions": conditions},
     )
 
 
@@ -1052,7 +1087,7 @@ async def condition_material_get(
     단품이면 `["전체"]`)을 적는다. **바디 하나에 물성 하나**다. 실험계획에서 재료를 훑을
     후보라면 `apply_to: []`(담아만 둔다)로 넣고 재료 인자의 `values` 에 그 이름 · 번호를
     쓴다."""
-    row = await _get(ctx, f"/api/materials/{code_or_id}", {"source": source})
+    row = await _get(ctx, f"/api/materials/{_seg(code_or_id)}", {"source": source})
     if not isinstance(row, dict) or "error" in row:
         return row
     return {
@@ -1078,7 +1113,7 @@ async def condition_material_decks(
     까닭. `set_conditions` 의 `materials[].deck_formats` 에 담을 값을 여기서 고른다 — 기본은
     안 담는다(덱은 솔버를 고르는 일이라 사람이 정한다). `material_id` 는 조건의
     `ref.material_id`, `source` 는 registered · literature."""
-    return await _get(ctx, f"/api/materials/{material_id}/decks", {"source": source})
+    return await _get(ctx, f"/api/materials/{_seg(material_id)}/decks", {"source": source})
 
 
 @mcp.tool()
@@ -1323,10 +1358,9 @@ async def doe_run(
     **제약식** `constraints` — 어긴 조합은 만들지 않는다(`doe_create` 와 같다).
     **중간면** `outputs=["midsurface"]` — 셸 요소로 풀 판이면 점마다 중간면 STEP 도.
     """
-    query = f"?wait_seconds={wait_seconds}&export={'true' if export else 'false'}"
     got = await _post(
         ctx,
-        f"/api/doe/run{query}",
+        "/api/doe/run",
         {
             "name": name,
             "description": description,
@@ -1348,6 +1382,7 @@ async def doe_run(
         },
         # 서버가 `wait_seconds` 동안 붙잡는다 — 그보다 먼저 끊으면 답을 못 받는다.
         timeout=wait_seconds + 60,
+        params={"wait_seconds": wait_seconds, "export": "true" if export else "false"},
     )
     if not isinstance(got, dict) or "error" in got:
         return got
@@ -1395,7 +1430,7 @@ async def doe_status(ctx: Context, study_id: str) -> Any:
     만들어지면 `doe_export` 를 다시 불러야 해석이 새 점을 본다. `unmaterialed` 가 비어 있지
     않으면 해석 제외가 아닌데 재료가 없는 파트다 — 해석 쪽이 그 폴더를 걸지 않는다.
     """
-    got = await _get(ctx, f"/api/doe/{study_id}/status")
+    got = await _get(ctx, f"/api/doe/{_seg(study_id)}/status")
     if isinstance(got, dict) and got.get("unmaterialed"):
         got = {**got, "unmaterialed_hint": _BARE_HINT}
     return await _linked(got, "doe", study_id)
@@ -1409,7 +1444,11 @@ async def doe_wait(ctx: Context, study_id: str, seconds: int = 30) -> Any:
     아직 도는 중이니 다시 부르면 된다 — 1초마다 `doe_status` 를 두드리지 마라.
     """
     waited = await _post(
-        ctx, f"/api/doe/{study_id}/wait?seconds={seconds}", None, timeout=seconds + 60
+        ctx,
+        f"/api/doe/{_seg(study_id)}/wait",
+        None,
+        timeout=seconds + 60,
+        params={"seconds": seconds},
     )
     return await _linked(waited, "doe", study_id)
 
@@ -1421,7 +1460,7 @@ async def doe_points(ctx: Context, study_id: str) -> Any:
 
     해석 **결과는 여기 없다** — 이 플랫폼은 형상 · 영역 · 조건 · 설계점을 만들어 넘기고,
     결과와 설계점 고르기는 해석 플랫폼이 한다."""
-    got = await _get(ctx, f"/api/doe/{study_id}")
+    got = await _get(ctx, f"/api/doe/{_seg(study_id)}")
     if not isinstance(got, dict) or "error" in got:
         return got
     return {
@@ -1489,7 +1528,7 @@ async def doe_rerun(ctx: Context, study_id: str, only: str = "all") -> Any:
     작업을 걸고 **바로** 돌아온다. 끝났는지는 `doe_points` 의 `job` 으로 본다."""
     if only not in ("all", "failed"):
         return {"error": "only 는 all 또는 failed 입니다."}
-    got = await _post(ctx, f"/api/doe/{study_id}/rerun?only={only}", None)
+    got = await _post(ctx, f"/api/doe/{_seg(study_id)}/rerun", None, params={"only": only})
     if not isinstance(got, dict) or "error" in got:
         return got
     return {
@@ -1525,10 +1564,9 @@ async def doe_extend(
     생각이면 `idempotency_key` 를 줘라 — 같은 열쇠의 묶음이 있으면 더하지 않는다. `dry_run`
     이면 세기만 한다. 공유 폴더로 이미 내보냈으면 끝난 뒤 `doe_export` 를 다시 불러야 해석이
     새 점을 본다."""
-    query = "?dry_run=true" if dry_run else ""
     got = await _post(
         ctx,
-        f"/api/doe/{study_id}/extend{query}",
+        f"/api/doe/{_seg(study_id)}/extend",
         {
             "method": method,
             "samples": samples,
@@ -1537,6 +1575,7 @@ async def doe_extend(
             **({"table": table} if table is not None else {}),
             "idempotency_key": idempotency_key,
         },
+        params={"dry_run": "true"} if dry_run else None,
     )
     if not isinstance(got, dict) or "error" in got:
         return got
@@ -1555,7 +1594,7 @@ async def doe_export(ctx: Context, study_id: str) -> Any:
 
     만들기는 서버 보관 폴더에 먼저 하고, 다 끝난 뒤 내보낸다(반쪽짜리 표를 해석이 읽지 않게).
     다시 부르면 같은 폴더에 덮어쓴다. 답의 `folder` 가 해석 쪽이 여는 경로(F:\\…)다."""
-    got = await _post(ctx, f"/api/doe/{study_id}/export", None)
+    got = await _post(ctx, f"/api/doe/{_seg(study_id)}/export", None)
     if not isinstance(got, dict) or "error" in got:
         return got
     return {
@@ -1578,7 +1617,7 @@ async def doe_release(ctx: Context, study_id: str) -> Any:
     **SimEngBay 로 풀면 그쪽이 `jobs_create` 로 가져간 뒤에 부른다** — 가져올 때 STEP 을 자기
     작업 폴더로 복사하므로 그 뒤로는 공유 폴더가 필요 없다. 그 전에 부르면 SimEngBay 의
     `folder_find` 가 그 폴더를 못 찾는다(치워졌으면 `doe_export` 를 다시)."""
-    return await _post(ctx, f"/api/doe/{study_id}/release", None)
+    return await _post(ctx, f"/api/doe/{_seg(study_id)}/release", None)
 
 
 @mcp.tool()
@@ -1590,7 +1629,7 @@ async def doe_clone(ctx: Context, study_id: str, name: str | None = None) -> Any
     공개된 것은 `doe_studies(scope="all")` 로 찾는다. 점은 다시 뽑지 않고 값을 옮기므로, 나중에
     더한 묶음까지 번호와 값이 원본과 같다 — 두 결과를 점끼리 견줄 수 있다. 원본의 대상 작업이
     남의 것이면 잇지 않는다(스냅샷만)."""
-    made = await _post(ctx, f"/api/doe/{study_id}/clone", {"name": name})
+    made = await _post(ctx, f"/api/doe/{_seg(study_id)}/clone", {"name": name})
     if not isinstance(made, dict) or "error" in made:
         return made
     return await _linked(
@@ -1616,7 +1655,7 @@ async def doe_keep(ctx: Context, study_id: str, keep: bool = True) -> Any:
     「이건 남겨야 한다」 를 아는 사람(또는 너)이 켠다. 안 켜도 잃는 것은 파일뿐이고
     `doe_rerun`(재생성)이 복원하지만, 수천 점이면 그 시간이 아깝다."""
     flag = "true" if keep else "false"
-    return await _post(ctx, f"/api/doe/{study_id}/keep?keep={flag}", None)
+    return await _post(ctx, f"/api/doe/{_seg(study_id)}/keep", None, params={"keep": flag})
 
 
 @mcp.tool()
@@ -1625,7 +1664,9 @@ async def doe_visibility(ctx: Context, study_id: str, private: bool) -> Any:
     조직의 설계 이력이라 기본이 공개다(옆 사람이 같은 훑기를 다시 돌지 않게). 고치는 일
     (보내기 · 영구보관 · 지우기)은 공개와 무관하게 소유자 · 관리자뿐이다."""
     value = "private" if private else "read"
-    got = await _post(ctx, f"/api/doe/{study_id}/visibility?value={value}", None)
+    got = await _post(
+        ctx, f"/api/doe/{_seg(study_id)}/visibility", None, params={"value": value}
+    )
     if not isinstance(got, dict) or "error" in got:
         return got
     return {"study_id": got["id"], "name": got["name"], "visibility": got.get("visibility")}
@@ -1670,7 +1711,7 @@ async def work_geometry(ctx: Context, work_id: str, number: int | None = None) -
 
     그 id 를 `{"op": "import_step", "file": "<id>"}` 에 넣으면 **제품 형상 자체를 지그 레시피
     안에 불러올 수 있다** — 제품을 여유만큼 키워(`offset`) 블록에서 빼면 곧 포켓이다."""
-    base = f"/api/works/{work_id}"
+    base = f"/api/works/{_seg(work_id)}"
     path = base if number is None else f"{base}/versions/{number}"
     got = await _get(ctx, path)
     if not isinstance(got, dict) or "error" in got:
@@ -1686,7 +1727,11 @@ async def part_geometry(ctx: Context, part_id: str, number: int | None = None) -
     **지그 설계는 보통 여기서 시작한다**: 부품을 고르고 치수표를 읽어 받침 · 핀 · 클램프 자리를
     정한다. 자동 설계는 `copy_part_to_work` → `run_jig`, 손으로 그리려면 STEP 을 불러와
     (`import_step`) 빼고 더한다."""
-    path = f"/api/parts/{part_id}" if number is None else f"/api/parts/{part_id}/versions"
+    path = (
+        f"/api/parts/{_seg(part_id)}"
+        if number is None
+        else f"/api/parts/{_seg(part_id)}/versions"
+    )
     got = await _get(ctx, path)
     if not isinstance(got, dict) or "error" in got:
         return got
@@ -1810,7 +1855,7 @@ async def search(ctx: Context, query: str, limit: int = 10) -> Any:
 async def get_work(ctx: Context, work_id: str) -> Any:
     """작업 하나 — 현재 버전의 레시피와 평가 요약, 지그 옵션. 고칠 때는 이 레시피를 받아
     바꾼다."""
-    work = await _get(ctx, f"/api/works/{work_id}")
+    work = await _get(ctx, f"/api/works/{_seg(work_id)}")
     if not isinstance(work, dict) or "error" in work:
         return work
     return await _linked(
@@ -1836,7 +1881,7 @@ async def get_work(ctx: Context, work_id: str) -> Any:
 @mcp.tool()
 async def list_versions(ctx: Context, work_id: str) -> Any:
     """작업의 버전 이력(번호 · 출처 · 메모 · 평가 상태). 레시피 본문은 `get_version` 으로."""
-    versions = await _get(ctx, f"/api/works/{work_id}/versions")
+    versions = await _get(ctx, f"/api/works/{_seg(work_id)}/versions")
     if isinstance(versions, list):
         # **리스트를 그대로 돌려주지 않는다.** FastMCP 는 리스트를 항목마다 다른 content 로
         # 쪼개 클라이언트가 첫 항목만 JSON 으로 읽게 된다(실측). 늘 dict 하나로 감싼다.
@@ -1858,7 +1903,9 @@ async def list_versions(ctx: Context, work_id: str) -> Any:
 @mcp.tool()
 async def get_version(ctx: Context, work_id: str, number: int) -> Any:
     """특정 버전의 레시피와 평가 요약."""
-    return _slim_version(await _get(ctx, f"/api/works/{work_id}/versions/{number}"))
+    return _slim_version(
+        await _get(ctx, f"/api/works/{_seg(work_id)}/versions/{_seg(number)}")
+    )
 
 
 @mcp.tool()
@@ -1955,7 +2002,7 @@ async def _assembly_note(ctx: Context, work_id: str, recipe: Any) -> str | None:
         isinstance(one, dict) and one.get("op") in placing for one in nodes or []
     ):
         return None
-    work = await _get(ctx, f"/api/works/{work_id}")
+    work = await _get(ctx, f"/api/works/{_seg(work_id)}")
     if not isinstance(work, dict) or work.get("kind") != "assembly":
         return None
     return _assembly_warning(drawn)
@@ -2024,7 +2071,7 @@ async def save_version(
     적는다. 조립 작업에 그린 노드를 섞었으면 `warning` 이 붙는다(`create_work` 참고)."""
     version = await _post(
         ctx,
-        f"/api/works/{work_id}/versions",
+        f"/api/works/{_seg(work_id)}/versions",
         {"recipe": recipe, "source": "ai", "note": note or "AI 가 고침"},
     )
     if not isinstance(version, dict) or "error" in version:
@@ -2044,7 +2091,7 @@ async def save_version(
 @mcp.tool()
 async def restore_version(ctx: Context, work_id: str, number: int) -> Any:
     """옛 버전의 레시피로 새 버전을 만든다(복원)."""
-    version = await _post(ctx, f"/api/works/{work_id}/versions/{number}/restore")
+    version = await _post(ctx, f"/api/works/{_seg(work_id)}/versions/{_seg(number)}/restore")
     if not isinstance(version, dict) or "error" in version:
         return version
     return await _linked(
@@ -2118,7 +2165,9 @@ async def run_jig(
         "job": _slim_job(job),
     }
     if isinstance(job, dict) and job.get("status") == "done":
-        adopted = await _post(ctx, f"/api/works/{work_id}/jig-runs/{job['id']}/adopt", None)
+        adopted = await _post(
+            ctx, f"/api/works/{_seg(work_id)}/jig-runs/{_seg(job['id'])}/adopt", None
+        )
         if isinstance(adopted, dict) and "number" in adopted:
             out["version"] = adopted["number"]
     return out
@@ -2157,7 +2206,7 @@ async def assemble_jig_on_part(
 @mcp.tool()
 async def list_jig_runs(ctx: Context, work_id: str) -> Any:
     """지그 작업의 생성 기록(최근 것부터) — 계획 · 간섭 검사 결과를 되짚을 때."""
-    runs = await _get(ctx, f"/api/works/{work_id}/jig-runs")
+    runs = await _get(ctx, f"/api/works/{_seg(work_id)}/jig-runs")
     if isinstance(runs, list):
         return {
             "runs": [
@@ -2179,7 +2228,7 @@ async def list_jig_runs(ctx: Context, work_id: str) -> Any:
 @mcp.tool()
 async def get_job(ctx: Context, job_id: str) -> Any:
     """작업(평가 · 지그 생성) 하나의 상태와 요약."""
-    return _slim_job(await _get(ctx, f"/api/jobs/{job_id}"))
+    return _slim_job(await _get(ctx, f"/api/jobs/{_seg(job_id)}"))
 
 
 # --------------------------------------------------------------------------- #
@@ -2198,7 +2247,7 @@ async def promote_part(
     끈다."""
     made = await _post(
         ctx,
-        f"/api/works/{work_id}/promote/part",
+        f"/api/works/{_seg(work_id)}/promote/part",
         {"name": name, "note": note, "conditions": with_conditions},
     )
     return await _linked(
@@ -2227,12 +2276,12 @@ async def promote_assembly(
     `evaluate=true` 로 평가를 걸고(등록하지 않는다), `preview` 로 빌 때까지 본 뒤 등록한다.
     `failed` 가 남으면 그 `error` 를 사용자에게 말한다."""
     if evaluate:
-        return await _post(ctx, f"/api/works/{work_id}/promote/assembly/evaluate", {})
+        return await _post(ctx, f"/api/works/{_seg(work_id)}/promote/assembly/evaluate", {})
     if preview:
-        return await _get(ctx, f"/api/works/{work_id}/promote/assembly")
+        return await _get(ctx, f"/api/works/{_seg(work_id)}/promote/assembly")
     made = await _post(
         ctx,
-        f"/api/works/{work_id}/promote/assembly",
+        f"/api/works/{_seg(work_id)}/promote/assembly",
         {"name": name, "note": note, "conditions": with_conditions},
     )
     return await _linked(
@@ -2257,7 +2306,7 @@ async def promote_jig_recipe(
     (`with_conditions`, 기본) — 사용자가 형상만 공개하라고 하면 끈다."""
     made = await _post(
         ctx,
-        f"/api/works/{work_id}/promote/jig-recipe",
+        f"/api/works/{_seg(work_id)}/promote/jig-recipe",
         {"name": name, "note": note, "part_id": part_id, "conditions": with_conditions},
     )
     return await _linked(made, "jigs", made.get("jig_id") if isinstance(made, dict) else None)
@@ -2417,7 +2466,7 @@ async def list_parts(
 @mcp.tool()
 async def get_part(ctx: Context, part_id: str) -> Any:
     """부품 하나 — 현재 버전의 레시피 · **해석 조건**(등록할 때 함께 올렸으면) · 요약."""
-    part = await _get(ctx, f"/api/parts/{part_id}")
+    part = await _get(ctx, f"/api/parts/{_seg(part_id)}")
     if not isinstance(part, dict) or "error" in part:
         return part
     current = part.get("current") or {}
@@ -2462,8 +2511,8 @@ async def set_standard_part(
     팔이 +X 로 뻗어 누른 상태의 패드 중심이 (reach, 0, pad_height). 레시피로만 그린다(STEP
     가져오기 · 다른 도면 가져오기 없이). 어기면 `details.problems` 가 무엇을 고칠지 말한다."""
     if spec is None:
-        return await _delete(ctx, f"/api/parts/{part_id}/standard")
-    return await _put(ctx, f"/api/parts/{part_id}/standard", spec)
+        return await _delete(ctx, f"/api/parts/{_seg(part_id)}/standard")
+    return await _put(ctx, f"/api/parts/{_seg(part_id)}/standard", spec)
 
 
 @mcp.tool()
@@ -2486,7 +2535,7 @@ async def import_standard_parts(
     **기본은 미리 보기**(`dry_run=True`) — 아무것도 바꾸지 않고 항목마다 할 일만 돌려준다.
     사용자에게 보여 주고 확인받은 뒤 `dry_run=False` 로 다시 부른다."""
     flag = "true" if dry_run else "false"
-    return await _post(ctx, f"/api/parts/standard/import?dry_run={flag}", bundle)
+    return await _post(ctx, "/api/parts/standard/import", bundle, params={"dry_run": flag})
 
 
 @mcp.tool()
@@ -2665,14 +2714,14 @@ async def save_test_preset(
     된다 — `id` 는 서버가 정한다). 공개 규격은 고칠 수 없다. 값이 틀리면
     `details.problems` 가 어느 칸이 왜인지 말한다."""
     if preset_id:
-        return await _put(ctx, f"/api/specimens/presets/{preset_id}", {"preset": preset})
+        return await _put(ctx, f"/api/specimens/presets/{_seg(preset_id)}", {"preset": preset})
     return await _post(ctx, "/api/specimens/presets", {"preset": preset})
 
 
 @mcp.tool()
 async def delete_test_preset(ctx: Context, preset_id: str) -> Any:
     """사내 시험 규격을 지운다 — **시스템 관리자만**. 이미 만든 작업 · 지그는 그대로다."""
-    return await _delete(ctx, f"/api/specimens/presets/{preset_id}")
+    return await _delete(ctx, f"/api/specimens/presets/{_seg(preset_id)}")
 
 
 @mcp.tool()
@@ -2686,7 +2735,7 @@ async def copy_part_to_work(
     내보낸다."""
     work = await _post(
         ctx,
-        f"/api/parts/{part_id}/copy-to-work",
+        f"/api/parts/{_seg(part_id)}/copy-to-work",
         {"name": name, "conditions": with_conditions},
     )
     if not isinstance(work, dict) or "error" in work:
@@ -2746,7 +2795,7 @@ async def get_jig(ctx: Context, jig_id: str) -> Any:
     """지그 하나 — 어느 부품 버전의 지그인지, 계획과 간섭 요약, **해석 조건**(등록할 때 함께
     올렸으면). 고치거나 그 지그로 DOE 를 돌리려면 `copy_jig_to_work` 로 내 작업에 복사한다
     (`has_recipe` 가 거짓이면 생성기로 만든 이전 버전이라 복사할 수 없다)."""
-    jig = await _get(ctx, f"/api/jigs/{jig_id}")
+    jig = await _get(ctx, f"/api/jigs/{_seg(jig_id)}")
     if not isinstance(jig, dict) or "error" in jig:
         return jig
     current = jig.get("current") or {}
@@ -2776,7 +2825,7 @@ async def list_catalog_versions(ctx: Context, space: str, item_id: str) -> Any:
     `copy_jig_to_work`."""
     if space not in ("parts", "jigs"):
         return {"error": "space 는 parts · jigs 중 하나입니다."}
-    rows = await _get(ctx, f"/api/{space}/{item_id}/versions")
+    rows = await _get(ctx, f"/api/{_seg(space)}/{_seg(item_id)}/versions")
     if not isinstance(rows, list):
         return rows
     return {
@@ -2810,7 +2859,7 @@ async def copy_jig_to_work(
     `doe_run(work_id=…)`."""
     work = await _post(
         ctx,
-        f"/api/jigs/{jig_id}/copy-to-work",
+        f"/api/jigs/{_seg(jig_id)}/copy-to-work",
         {"name": name, "conditions": with_conditions},
     )
     if not isinstance(work, dict) or "error" in work:
@@ -2839,7 +2888,7 @@ async def cancel_job(ctx: Context, job_id: str) -> Any:
 
     DOE 는 `doe_cancel` 이 낫다 — 만든 점과 표가 남고 `doe_rerun(only="failed")` 가 남은 점을
     잇는다."""
-    job = await _post(ctx, f"/api/jobs/{job_id}/cancel", {})
+    job = await _post(ctx, f"/api/jobs/{_seg(job_id)}/cancel", {})
     if not isinstance(job, dict) or "error" in job:
         return job
     return {**_slim_job(job), "cancel_requested_at": job.get("cancel_requested_at")}
@@ -2851,7 +2900,7 @@ async def doe_cancel(ctx: Context, study_id: str) -> Any:
     pending 으로 둔다. 이어 만들려면 `doe_rerun(study_id, only="failed")`(안 만든 점 · 실패한
     점을 같은 값으로). 도는 중이면 지금 만드는 형상까지 마치고 멈추므로 `doe_status` 로 끝을
     본다. **사용자가 멈추라고 할 때만** 부른다."""
-    got = await _post(ctx, f"/api/doe/{study_id}/cancel", {})
+    got = await _post(ctx, f"/api/doe/{_seg(study_id)}/cancel", {})
     if not isinstance(got, dict) or "error" in got:
         return got
     return {
@@ -2892,8 +2941,9 @@ async def list_folders(ctx: Context, space: str = "works", scope: str = "all") -
     새 폴더는 항목을 그 경로로 옮기면 생긴다(`move_to_folder`)."""
     if problem := _space(space):
         return {"error": problem}
-    path = f"/api/{space}/folders" + (f"?scope={scope}" if space == "templates" else "")
-    folders = await _get(ctx, path)
+    folders = await _get(
+        ctx, f"/api/{_seg(space)}/folders", {"scope": scope} if space == "templates" else None
+    )
     if not isinstance(folders, list):
         return folders
     out: dict[str, Any] = {"space": space, "folders": folders}
@@ -2913,7 +2963,7 @@ async def move_to_folder(ctx: Context, space: str, ids: list[str], folder: str =
     사용자의 것이면 아무것도 옮기지 않는다(그때는 오류를 그대로 사용자에게 전한다)."""
     if problem := _space(space):
         return {"error": problem}
-    return await _post(ctx, f"/api/{space}/move", {"ids": ids, "folder": folder})
+    return await _post(ctx, f"/api/{_seg(space)}/move", {"ids": ids, "folder": folder})
 
 
 @mcp.tool()
@@ -2925,7 +2975,7 @@ async def rename_folder(ctx: Context, space: str, path: str, to: str = "") -> An
     공용 공간에서 그 폴더(하위 포함)에 **다른 사용자의 것이 섞여 있으면 관리자만** 된다."""
     if problem := _space(space):
         return {"error": problem}
-    return await _post(ctx, f"/api/{space}/folders/rename", {"path": path, "to": to})
+    return await _post(ctx, f"/api/{_seg(space)}/folders/rename", {"path": path, "to": to})
 
 
 @mcp.tool()
@@ -2949,14 +2999,14 @@ async def list_tags(
         elif target is None:
             return {"error": "typed 는 works · parts · jigs · templates · doe 에서만 됩니다."}
         else:
-            used = await _get(ctx, f"/api/tags/used/{target}")
+            used = await _get(ctx, f"/api/tags/used/{_seg(target)}")
         return {"space": space, "tags": used} if isinstance(used, list) else used
     if space == "doe":
         tags = await _get(ctx, "/api/doe/tags", {"scope": scope})
     elif problem := _space(space):
         return {"error": problem}
     else:
-        tags = await _get(ctx, f"/api/{space}/tags")
+        tags = await _get(ctx, f"/api/{_seg(space)}/tags")
     return {"space": space, "tags": tags} if isinstance(tags, list) else tags
 
 
@@ -2989,7 +3039,7 @@ async def tag_candidates(
     모두의 어휘라 「굽힘시험」 과 「굽힘 시험」 이 따로 생기면 묶음이 갈린다."""
     return await _get(
         ctx,
-        f"/api/tags/types/{type_slug}/objects",
+        f"/api/tags/types/{_seg(type_slug)}/objects",
         {"q": query, "limit": max(1, min(int(limit), 100))},
     )
 
@@ -3002,7 +3052,7 @@ async def tags_get(ctx: Context, kind: str, id: str) -> Any:
     보인다."""
     if problem := _tag_kind(kind):
         return {"error": problem}
-    return await _get(ctx, f"/api/tags/{kind}/{id}")
+    return await _get(ctx, f"/api/tags/{_seg(kind)}/{_seg(id)}")
 
 
 @mcp.tool()
@@ -3030,7 +3080,9 @@ async def tag_add(
         return {"error": "object_id 또는 label 중 하나를 주십시오."}
     body = {"object_id": object_id, "type_slug": type_slug, "label": label}
     return await _post(
-        ctx, f"/api/tags/{kind}/{id}", {k: v for k, v in body.items() if v is not None}
+        ctx,
+        f"/api/tags/{_seg(kind)}/{_seg(id)}",
+        {k: v for k, v in body.items() if v is not None},
     )
 
 
@@ -3040,7 +3092,7 @@ async def tag_remove(ctx: Context, kind: str, id: str, object_id: str) -> Any:
     붙은 태그 전부를 돌려준다. `object_id` 는 `tags_get` 의 것."""
     if problem := _tag_kind(kind):
         return {"error": problem}
-    return await _delete(ctx, f"/api/tags/{kind}/{id}/{object_id}")
+    return await _delete(ctx, f"/api/tags/{_seg(kind)}/{_seg(id)}/{_seg(object_id)}")
 
 
 @mcp.tool()
@@ -3056,7 +3108,7 @@ async def tag_settings(
         return await _get(ctx, "/api/tags/settings")
     if not type_slug or not mode:
         return {"error": "바꾸려면 type_slug 와 mode 를 함께 주십시오."}
-    return await _put(ctx, f"/api/tags/settings/{type_slug}", {"mode": mode})
+    return await _put(ctx, f"/api/tags/settings/{_seg(type_slug)}", {"mode": mode})
 
 
 @mcp.tool()
@@ -3114,7 +3166,7 @@ async def update_work(
         return {
             "error": "바꿀 칸이 없습니다 — name · description · tags · folder · kind 중 하나를"
         }
-    work = await _patch(ctx, f"/api/works/{work_id}", body)
+    work = await _patch(ctx, f"/api/works/{_seg(work_id)}", body)
     if not isinstance(work, dict) or "error" in work:
         return work
     return {
@@ -3141,8 +3193,7 @@ async def duplicate_work(
         query["name"] = name
     if with_conditions:
         query["conditions"] = "true"
-    suffix = f"?{urlencode(query)}" if query else ""
-    work = await _post(ctx, f"/api/works/{work_id}/duplicate{suffix}")
+    work = await _post(ctx, f"/api/works/{_seg(work_id)}/duplicate", params=query or None)
     if not isinstance(work, dict) or "error" in work:
         return work
     return await _linked(
@@ -3161,13 +3212,13 @@ async def duplicate_work(
 async def delete_work(ctx: Context, work_id: str) -> Any:
     """작업을 **휴지통으로** 보낸다 — 지우지 않는다(`restore_work` 로 복원한다). 등록된
     부품 · 지그는 제 사본을 들고 있어 영향이 없다. **사용자가 지우라고 할 때만** 부른다."""
-    return await _delete(ctx, f"/api/works/{work_id}")
+    return await _delete(ctx, f"/api/works/{_seg(work_id)}")
 
 
 @mcp.tool()
 async def restore_work(ctx: Context, work_id: str) -> Any:
     """휴지통의 작업을 복원한다. 휴지통은 `list_works(trashed=True)` 로 본다."""
-    work = await _post(ctx, f"/api/works/{work_id}/restore")
+    work = await _post(ctx, f"/api/works/{_seg(work_id)}/restore")
     if not isinstance(work, dict) or "error" in work:
         return work
     return {"work_id": work["id"], "name": work["name"], "restored": True}
@@ -3248,7 +3299,7 @@ async def update_template(
             "error": "바꿀 칸이 없습니다 — name · description · shared · folder · tags 중 "
             "하나를."
         }
-    got = await _patch(ctx, f"/api/templates/{template_id}", body)
+    got = await _patch(ctx, f"/api/templates/{_seg(template_id)}", body)
     if not isinstance(got, dict) or "error" in got:
         return got
     return {
@@ -3263,7 +3314,7 @@ async def update_template(
 async def copy_template(ctx: Context, template_id: str) -> Any:
     """템플릿을 **내 것으로 복사**한다 — 다른 사용자의 공용 템플릿은 고칠 수 없으니. 폴더 ·
     태그가 따라온다."""
-    got = await _post(ctx, f"/api/templates/{template_id}/copy", {})
+    got = await _post(ctx, f"/api/templates/{_seg(template_id)}/copy", {})
     if not isinstance(got, dict) or "error" in got:
         return got
     return {"id": got["id"], "name": got["name"], "folder": got.get("folder", "")}
@@ -3290,7 +3341,7 @@ async def update_catalog_item(
     }
     if not body:
         return {"error": "바꿀 칸이 없습니다 — name · description · folder 중 하나를."}
-    got = await _patch(ctx, f"/api/{space}/{item_id}", body)
+    got = await _patch(ctx, f"/api/{_seg(space)}/{_seg(item_id)}", body)
     if not isinstance(got, dict) or "error" in got:
         return got
     return {"id": got["id"], "name": got["name"], "folder": got.get("folder", "")}
@@ -3333,7 +3384,7 @@ async def voc_get(ctx: Context, item_id: str) -> Any:
     """VOC 하나 — 본문 · 이력(상태를 옮긴 것과 댓글, 시간순) · 첨부 이름, 그리고 **이 사람이
     지금 할 수 있는 것**: `allowed`(옮길 수 있는 상태) · `note_required`(말을 꼭 적어야 하는
     상태). `item_id` 는 `voc_list` 의 `id`."""
-    return await _get(ctx, f"/api/voc/{item_id}")
+    return await _get(ctx, f"/api/voc/{_seg(item_id)}")
 
 
 @mcp.tool()
@@ -3356,7 +3407,7 @@ async def voc_update(
     payload = {key: value for key, value in (("title", title), ("body", body)) if value}
     if not payload:
         return {"error": "바꿀 칸이 없습니다 — title · body 중 하나를."}
-    return await _patch(ctx, f"/api/voc/{item_id}", payload)
+    return await _patch(ctx, f"/api/voc/{_seg(item_id)}", payload)
 
 
 @mcp.tool()
@@ -3369,7 +3420,7 @@ async def voc_event(
     if status is None and not (note or "").strip():
         return {"error": "note 나 status 중 하나는 주십시오."}
     payload = {key: value for key, value in (("status", status), ("note", note)) if value}
-    return await _post(ctx, f"/api/voc/{item_id}/events", payload)
+    return await _post(ctx, f"/api/voc/{_seg(item_id)}/events", payload)
 
 
 @mcp.tool()
@@ -3383,7 +3434,7 @@ async def voc_summary(ctx: Context) -> Any:
 async def voc_delete(ctx: Context, item_id: str) -> Any:
     """VOC 를 **지운다**(목록 · 상세에서 뺀다) — 낸 사람과 관리자만. **사람이 지우라고 한
     것만.** 잘못 낸 것이 아니면 지우지 말고 `voc_event` 로 반려 · 종료한다(이력이 남는다)."""
-    return await _delete(ctx, f"/api/voc/{item_id}")
+    return await _delete(ctx, f"/api/voc/{_seg(item_id)}")
 
 
 # **기준정보 도구를 붙인다 — `mcp.run()` 보다 앞이어야 한다**(그 뒤의 등록은 운영에서 안

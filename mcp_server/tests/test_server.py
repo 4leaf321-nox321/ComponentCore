@@ -382,15 +382,19 @@ def test_오래_기다리는_DOE_는_서버가_기다리는_것보다_길게_연
     import asyncio
 
     seen: list[float] = []
+    asked: list[Any] = []
 
-    async def fake_post(ctx, path, json_body=None, *, timeout=120):
+    async def fake_post(ctx, path, json_body=None, *, timeout=120, params=None):
         seen.append(timeout)
+        asked.append(params)
         return {"error": "그만"}
 
     monkeypatch.setattr(server, "_post", fake_post)
     asyncio.run(server.doe_run(None, "a", {}, [], "k", wait_seconds=900))
     asyncio.run(server.doe_wait(None, "s", seconds=600))
     assert seen[0] > 900 and seen[1] > 600
+    # 기다릴 시간은 쿼리 칸으로 — 주소에 잇지 않는다(경로의 `?` 는 막힌다, `guards.py`).
+    assert asked == [{"wait_seconds": 900, "export": "true"}, {"seconds": 600}]
 
 
 def test_결과에_화면에서_열기_링크를_붙인다(monkeypatch) -> None:

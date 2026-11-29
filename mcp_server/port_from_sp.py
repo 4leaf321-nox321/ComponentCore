@@ -4,6 +4,8 @@
     git -C ../StandardPlatform show 6e5a773:mcp_server/guide/GUIDE.md > /tmp/sp_guide.md
     git -C ../StandardPlatform show 6e5a773:mcp_server/tests/test_server.py > /tmp/sp_test.py
     python3 mcp_server/port_from_sp.py /tmp/sp_server.py /tmp/sp_guide.md /tmp/sp_test.py
+    cd backend && ruff format ../mcp_server --config pyproject.toml \
+      && ruff check ../mcp_server --config pyproject.toml --fix   # 만든 뒤 한 번 — 커밋된 꼴이 된다
 
 `mcp_server/ontology.py` · `mcp_server/guide/ONTOLOGY.md` · `mcp_server/tests/test_ontology_sp.py`
 를 **다시 쓴다** — 그 둘은 손으로 고치지
@@ -221,6 +223,32 @@ for old, new in (
     assert text.count(old) == 1, old[:60]
     text = text.replace(old, new)
 
+# 두 울타리(`guards.py`) — SP 는 `6e5a773` 뒤에 더했다(경로 지키기 SP ADR 0102 §5 `bb5bc71`,
+# 위험 도구는 시스템 관리자만 SP ADR 0030 `b5e7c9b`). 모든 요청이 지나는 클라이언트를 바꾸고,
+# 주소에 넣는 식은 모두 마디 하나로 인용한다. 관리자 확인은 붙는 자리(`server._GuardedMCP`)가 한다.
+old = """def _client(timeout: float) -> httpx.AsyncClient:
+    return httpx.AsyncClient(base_url=API_BASE, timeout=timeout, transport=_TRANSPORT)"""
+new = """def _client(timeout: float) -> httpx.AsyncClient:
+    \"\"\"모든 요청이 지나는 클라이언트 — 보내기 전에 경로를 본다(`guards.GuardedClient`,
+    CompCore 가 더함).\"\"\"
+    return GuardedClient(base_url=API_BASE, timeout=timeout, transport=_TRANSPORT)"""
+assert text.count(old) == 1, "_client"
+text = text.replace(old, new)
+
+
+def _quoted(found: re.Match[str]) -> str:
+    def one(expr: re.Match[str]) -> str:
+        inner = expr.group(1)
+        return (
+            expr.group(0) if inner.startswith(("_seg(", "quote(")) else "{_seg(" + inner + ")}"
+        )
+
+    return 'f"' + re.sub(r"\{([^{}]*)\}", one, found.group(1)) + '"'
+
+
+text = re.sub(r'\bf"(/api/[^"\n]*)"', _quoted, text)
+assert not re.search(r"f'/api/", text), "작은따옴표 주소 — _quoted 를 넓힌다"
+
 HEADER = '''"""CompCore MCP 의 **기준정보(온톨로지) 도구** — StandardPlatform `6e5a773` 의
 `mcp_server/server.py` 에서 옮겼다(ADR 0008). 도구 이름 · 설명 · 규칙은 SP 와 같고, 다른 것은
 아래뿐이다:
@@ -237,6 +265,10 @@ HEADER = '''"""CompCore MCP 의 **기준정보(온톨로지) 도구** — Standa
 - **401** — 백엔드가 토큰을 거절하면 결과가 아니라 예외로 올린다
   (`backend_errors.rejected`) — HWAX 게이트웨이의 다시 받기 신호다. SP 는 `6e5a773` 뒤에 같은
   것을 고쳤다(SP ADR 0028 결정 12).
+- **두 울타리**(`guards.py`) — 주소에 넣는 인자는 마디 하나로 인용하고(`_seg`), 모든 요청이
+  지나는 클라이언트가 보내기 전에 경로를 본다(`GuardedClient`). 위험 도구는 MCP 로는 시스템
+  관리자만 — 붙는 자리(`server._GuardedMCP`)가 감싼다. SP 는 `6e5a773` 뒤에 같은 것을 더했다
+  (SP ADR 0102 §5 · ADR 0030).
 
 이 파일은 `port_from_sp.py` 가 SP 의 파일에서 다시 만든다 — 손으로 고치지 말고 그 스크립트를
 고친다. CompCore 에만 있는 것(부품 · 지그의 「기준정보」 칸)은 `ontology_links.py`
@@ -260,6 +292,8 @@ from urllib.parse import quote, urlsplit
 import httpx
 from backend_errors import BackendUnauthorized as BackendUnauthorized  # 시험이 여기서 본다
 from backend_errors import rejected
+from guards import GuardedClient
+from guards import seg as _seg
 from mcp.server.fastmcp import Context, FastMCP
 
 API_BASE = os.environ.get("PLATFORM_API_BASE", "http://127.0.0.1:8060").rstrip("/")
@@ -284,7 +318,7 @@ INSTRUCTIONS = (
 
 def register(mcp: FastMCP) -> None:
     """모은 도구를 서버에 붙인다 — **`mcp.run()` 보다 앞에서** 불러야 한다(그 뒤는 안
-    붙는다)."""
+    붙는다). 붙는 자리(`server._GuardedMCP.add_tool`)가 두 울타리를 두른다."""
     for fn in _TOOLS:
         mcp.tool()(fn)
 

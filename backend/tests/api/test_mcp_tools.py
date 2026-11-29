@@ -109,6 +109,30 @@ def reader(client: TestClient, member: Signed) -> Bot:
     return Bot(str(made.json()["token"]))
 
 
+def test_인자가_경로를_바꾸면_진짜_앱에_닿지_않는다(
+    bot: Bot, client: TestClient, member: Signed
+) -> None:
+    """위험하지 않은 도구(`doe_export`, POST)의 인자로 다른 엔드포인트를 부르던 길(ADR 0015) —
+    `..` 로 거슬러 오르고 `#` 로 뒤를 버리면 httpx 가 `POST /api/works/<id>/duplicate` 로 고쳐
+    썼다. 이제는 보내기 전에 멈추고(`guards.UnsafePath` — MCP 로는 보통 오류가 된다), 작업은
+    그대로다. 인용한 인자(`_seg`)로 진짜 앱의 길을 그대로 찾는 것도 함께 본다."""
+    nodes = bot.call(server.recipe_schema)["templates"]["plate_with_holes"]["nodes"]
+    made = bot.call(server.create_work, "경로 시험 판", {"nodes": nodes})
+    assert "error" not in made, made
+    work_id = made["work_id"]
+    assert bot.call(server.get_work, work_id)["name"] == "경로 시험 판"
+    before = client.get("/api/works", headers=member.headers).json()["total"]
+
+    for escape in (
+        f"../works/{work_id}/duplicate#",  # `..` 로 오르고 `#` 로 뒤를 버린다
+        f"../works/{work_id}/duplicate?x=1",  # `?` 로 뒤를 쿼리로
+        f"{work_id}/../../works/{work_id}/duplicate",  # `/` 는 인용되어 `%2F` — 그것도 막는다
+    ):
+        with pytest.raises(server.guards.UnsafePath):
+            bot.call(server.doe_export, escape)
+    assert client.get("/api/works", headers=member.headers).json()["total"] == before
+
+
 def test_AI_의_루프_가이드_검증_저장_지그_승격(
     bot: Bot, client: TestClient, member: Signed
 ) -> None:

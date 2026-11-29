@@ -14,6 +14,10 @@
 - **401** — 백엔드가 토큰을 거절하면 결과가 아니라 예외로 올린다
   (`backend_errors.rejected`) — HWAX 게이트웨이의 다시 받기 신호다. SP 는 `6e5a773` 뒤에 같은
   것을 고쳤다(SP ADR 0028 결정 12).
+- **두 울타리**(`guards.py`) — 주소에 넣는 인자는 마디 하나로 인용하고(`_seg`), 모든 요청이
+  지나는 클라이언트가 보내기 전에 경로를 본다(`GuardedClient`). 위험 도구는 MCP 로는 시스템
+  관리자만 — 붙는 자리(`server._GuardedMCP`)가 감싼다. SP 는 `6e5a773` 뒤에 같은 것을 더했다
+  (SP ADR 0102 §5 · ADR 0030).
 
 이 파일은 `port_from_sp.py` 가 SP 의 파일에서 다시 만든다 — 손으로 고치지 말고 그 스크립트를
 고친다. CompCore 에만 있는 것(부품 · 지그의 「기준정보」 칸)은 `ontology_links.py`
@@ -37,6 +41,8 @@ from urllib.parse import quote, urlsplit
 import httpx
 from backend_errors import BackendUnauthorized as BackendUnauthorized  # 시험이 여기서 본다
 from backend_errors import rejected
+from guards import GuardedClient
+from guards import seg as _seg
 from mcp.server.fastmcp import Context, FastMCP
 
 API_BASE = os.environ.get("PLATFORM_API_BASE", "http://127.0.0.1:8060").rstrip("/")
@@ -61,7 +67,7 @@ INSTRUCTIONS = (
 
 def register(mcp: FastMCP) -> None:
     """모은 도구를 서버에 붙인다 — **`mcp.run()` 보다 앞에서** 불러야 한다(그 뒤는 안
-    붙는다)."""
+    붙는다). 붙는 자리(`server._GuardedMCP.add_tool`)가 두 울타리를 두른다."""
     for fn in _TOOLS:
         mcp.tool()(fn)
 
@@ -196,7 +202,9 @@ def _unwrap(r: httpx.Response) -> Any:
 
 
 def _client(timeout: float) -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url=API_BASE, timeout=timeout, transport=_TRANSPORT)
+    """모든 요청이 지나는 클라이언트 — 보내기 전에 경로를 본다(`guards.GuardedClient`,
+    CompCore 가 더함)."""
+    return GuardedClient(base_url=API_BASE, timeout=timeout, transport=_TRANSPORT)
 
 
 # --------------------------------------------------------------------------- #
@@ -272,7 +280,7 @@ async def _wait_job(ctx: Context, job: Any, wait_seconds: float) -> Any:
     current = job
     while current.get("status") in ("queued", "running") and time.monotonic() < deadline:
         await asyncio.sleep(1.0)
-        current = await _get(ctx, f"/api/tasks/{job['id']}")
+        current = await _get(ctx, f"/api/tasks/{_seg(job['id'])}")
         # 작업 행에는 `error` 칸이 늘 있다(없으면 null) — 오류 봉투는 `id` 가 없는 것으로
         # 가른다.
         if not isinstance(current, dict) or "id" not in current:
@@ -725,7 +733,7 @@ async def ontology_retype(
     ):
         if value is not None:
             body[name] = value
-    path = f"/api/ontology/{base}/{slug}/properties/{key}/retype"
+    path = f"/api/ontology/{_seg(base)}/{_seg(slug)}/properties/{_seg(key)}/retype"
     got = await _post(ctx, path, body)
     if isinstance(got, dict) and "ONTOLOGY-0067" in str(got.get("error", "")):
         # 값이 많은 타입(기록) — 요청 안에서 안 끝나 작업이 된다. 작업은 늘 계획부터다.
@@ -753,7 +761,7 @@ async def ontology_rename_option(
         return {"error": f"owner 는 type · interface 중 하나입니다: {owner}"}
     return await _post(
         ctx,
-        f"/api/ontology/{base}/{slug}/properties/{key}/rename-option",
+        f"/api/ontology/{_seg(base)}/{_seg(slug)}/properties/{_seg(key)}/rename-option",
         {"from": from_value, "to": to_value, "apply": apply},
     )
 
@@ -777,7 +785,7 @@ async def ontology_promote(
     사람의 판단을 받은 뒤에만 `apply=True`."""
     return await _post(
         ctx,
-        f"/api/ontology/types/{slug}/properties/{key}/promote",
+        f"/api/ontology/types/{_seg(slug)}/properties/{_seg(key)}/promote",
         {
             "target_type_slug": target_type_slug,
             "new_slug": new_slug,
@@ -804,7 +812,7 @@ async def ontology_restore(
         return {"snapshots": listed} if isinstance(listed, list) else listed
     return await _post(
         ctx,
-        f"/api/ontology/snapshots/{snapshot_id}/restore",
+        f"/api/ontology/snapshots/{_seg(snapshot_id)}/restore",
         None,
         params={"dry_run": "false" if apply else "true"},
     )
@@ -882,7 +890,7 @@ async def objects_list(
     길이를 말한다. 내용으로 답하려면 그 객체를 `object_get` 으로 읽는다."""
     filters = _filter_params(q, status, properties, conditions)
     params: list[tuple[str, Any]] = [("limit", limit), ("offset", offset), *filters]
-    found = await _get(ctx, f"/api/objects/{type_slug}", params=params)
+    found = await _get(ctx, f"/api/objects/{_seg(type_slug)}", params=params)
     if isinstance(found, dict):
         for row in found.get("items") or []:
             _clip(row, start=0, size=LIST_TEXT)
@@ -893,7 +901,7 @@ async def objects_list(
         # 진단이 실패해도 목록은 돌려준다 — 덤이 본래 답을 막으면 안 된다.
         with contextlib.suppress(Exception):
             found["diagnosis"] = await _get(
-                ctx, f"/api/objects/{type_slug}/diagnose", params=list(filters)
+                ctx, f"/api/objects/{_seg(type_slug)}/diagnose", params=list(filters)
             )
     return found
 
@@ -944,7 +952,7 @@ async def object_resolve(ctx: Context, type_slug: str, name: str) -> Any:
 
     `type_slug` 에 인터페이스를 주면 구현 타입 전부에서 찾는다. 식별자는 타입마다 따로라
     **같은 식별자가 두 타입에 있으면 `candidates`** 다 — 후보의 `type_slug` 로 가른다."""
-    return await _get(ctx, f"/api/objects/{type_slug}/resolve", params=[("name", name)])
+    return await _get(ctx, f"/api/objects/{_seg(type_slug)}/resolve", params=[("name", name)])
 
 
 @tool()
@@ -959,7 +967,7 @@ async def objects_resolve_many(ctx: Context, type_slug: str, names: list[str]) -
     `exact` · `candidates` · `none` 인지 한 줄로 말한다. 한 번에 500개까지.
 
     `candidates` 는 **쓰지 마라** — 어느 것인지 사람에게 묻는다. `none` 도 짐작하지 마라."""
-    return await _post(ctx, f"/api/objects/{type_slug}/resolve-many", {"names": names})
+    return await _post(ctx, f"/api/objects/{_seg(type_slug)}/resolve-many", {"names": names})
 
 
 @tool()
@@ -974,7 +982,7 @@ async def aliases_pending(ctx: Context, type_slug: str, limit: int = 100) -> Any
     받은 뒤 `aliases_review` 로 확인하거나 지운다. **네가 스스로 확인해 주지 마라** —
     그러면 검수라는 자리가 없는 것과 같다."""
     return await _get(
-        ctx, f"/api/objects/{type_slug}/aliases/pending", params=[("limit", str(limit))]
+        ctx, f"/api/objects/{_seg(type_slug)}/aliases/pending", params=[("limit", str(limit))]
     )
 
 
@@ -992,7 +1000,7 @@ async def aliases_review(
     나머지는 간다."""
     return await _post(
         ctx,
-        f"/api/objects/{type_slug}/aliases/review",
+        f"/api/objects/{_seg(type_slug)}/aliases/review",
         {"ids": alias_ids, "action": action},
     )
 
@@ -1202,7 +1210,7 @@ async def review_decide(
         },
     )
     if isinstance(done, dict) and done.get("job_id"):
-        job = await _get(ctx, f"/api/tasks/{done['job_id']}")
+        job = await _get(ctx, f"/api/tasks/{_seg(done['job_id'])}")
         return {"applied": False, "job": await _wait_job(ctx, job, JOB_WAIT_MAX)}
     return done
 
@@ -1264,7 +1272,7 @@ async def objects_summary(
     if grain:
         params.append(("grain", grain))
     params += _filter_params(q, status, properties, conditions)
-    return await _get(ctx, f"/api/objects/{type_slug}/summary", params=params)
+    return await _get(ctx, f"/api/objects/{_seg(type_slug)}/summary", params=params)
 
 
 @tool()
@@ -1284,7 +1292,7 @@ async def object_fields(ctx: Context, type_slug: str) -> Any:
     뜻: 이어진 것이 여럿이면 **그중 하나라도** 맞으면 걸린다. 이어진 것이 없는
     객체는 그 너머의 칸 조건에 안 걸린다(`ne` 도) — 그것은 참조 칸이나 관계의
     `empty` 로 묻는다. 인터페이스 slug 도 받는다 — 공통 속성에서 나가는 걸음이다."""
-    return await _get(ctx, f"/api/objects/{type_slug}/fields")
+    return await _get(ctx, f"/api/objects/{_seg(type_slug)}/fields")
 
 
 @tool()
@@ -1315,14 +1323,14 @@ async def objects_similar(
             params["fields"] = ",".join(fields)
         return await _get(
             ctx,
-            f"/api/objects/{type_slug}/{object_id}/similar",
+            f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/similar",
             params=list(params.items()),
         )
     if not tags:
         return {"error": "object_id 나 tags 중 하나를 줍니다."}
     return await _post(
         ctx,
-        f"/api/objects/{type_slug}/similar",
+        f"/api/objects/{_seg(type_slug)}/similar",
         {"tags": tags, "fields": fields, "limit": limit},
     )
 
@@ -1337,7 +1345,7 @@ async def object_get(ctx: Context, type_slug: str, object_id: str, text_from: in
     **긴 글 칸은 6,000자씩** 온다. `clipped[<칸>] = {from, to, length}` 가 있으면 잘린
     것이다 — `to < length` 면 `text_from=<to>` 로 다시 불러 이어 읽는다. 다 읽기 전에
     「본문에 그런 내용은 없다」 고 답하지 마라."""
-    found = await _get(ctx, f"/api/objects/{type_slug}/{object_id}")
+    found = await _get(ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}")
     _clip(found, start=text_from, size=GET_TEXT)
     return found
 
@@ -1348,7 +1356,7 @@ async def object_history(ctx: Context, type_slug: str, object_id: str) -> Any:
 
     값 기록에는 `snapshot`(그 시점의 값 전체)이 붙는다. 되돌리기는 `object_restore(entry_id)` —
     **어느 시점으로 갈지는 사람이 정한다**(저장과 같은 검증을 거친다)."""
-    return await _get(ctx, f"/api/objects/{type_slug}/{object_id}/history")
+    return await _get(ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/history")
 
 
 @tool()
@@ -1358,7 +1366,7 @@ async def object_rollup(ctx: Context, type_slug: str, object_id: str) -> Any:
     타입의 `list_view.rollups` 가 정한 대로 트리 관계 아래를 펼쳐 `sum·min·max·avg·count`
     로 모은다. 저장된 값이 아니라 볼 때마다 센 것이다. `missing` 이 0 이 아니면 그 합계는
     「전부의 합」 이 아니다 — 사용자에게 함께 말한다. 정의가 없는 타입은 빈 목록."""
-    return await _get(ctx, f"/api/objects/{type_slug}/{object_id}/rollup")
+    return await _get(ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/rollup")
 
 
 @tool()
@@ -1367,7 +1375,7 @@ async def object_references(ctx: Context, type_slug: str, object_id: str) -> Any
 
     지우거나 합치기 전에 본다. 남의 부서 것은 수만 온다(`hidden_*`) — 「아무것도 안
     걸렸다」 로 읽고 지우면 그쪽 화면이 깨진다."""
-    return await _get(ctx, f"/api/objects/{type_slug}/{object_id}/references")
+    return await _get(ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/references")
 
 
 @tool()
@@ -1383,7 +1391,7 @@ async def object_tree(
     params: list[tuple[str, Any]] = [("orphans", "true" if orphans else "false")]
     if parent:
         params.append(("parent", parent))
-    return await _get(ctx, f"/api/objects/{type_slug}/tree", params=params)
+    return await _get(ctx, f"/api/objects/{_seg(type_slug)}/tree", params=params)
 
 
 @tool()
@@ -1462,7 +1470,7 @@ async def bulk_edit(
     되돌린다. 한 칸씩인 이유: 여러 칸을 동시에 바꾸면 실수 한 번의 크기가 수백 배가 된다."""
     return await _post(
         ctx,
-        f"/api/objects/{type_slug}/bulk-edit",
+        f"/api/objects/{_seg(type_slug)}/bulk-edit",
         {"ids": ids, "field": field, "value": value, "apply": apply},
     )
 
@@ -1475,7 +1483,9 @@ async def bulk_edit_undo(
     그 뒤에 따로 고쳐진 객체는 되돌리지 않고 이유를 적는다 — 남의 손이 닿은 것을
     덮으면 그 손실은 아무 데도 안 뜬다."""
     return await _post(
-        ctx, f"/api/objects/{type_slug}/bulk-edit/{batch_id}/undo", {"apply": apply}
+        ctx,
+        f"/api/objects/{_seg(type_slug)}/bulk-edit/{_seg(batch_id)}/undo",
+        {"apply": apply},
     )
 
 
@@ -1570,7 +1580,7 @@ async def object_create(
     속성은 정의에 없는 키를 넣으면 거절된다 — 먼저 `ontology_schema` 를 읽는다."""
     return await _post(
         ctx,
-        f"/api/objects/{type_slug}",
+        f"/api/objects/{_seg(type_slug)}",
         {
             "key": key,
             "label": label,
@@ -1620,12 +1630,16 @@ async def object_update(
         )
         if value is not None
     }
-    got = await _patch(ctx, f"/api/objects/{type_slug}/{object_id}", body) if body else None
+    got = (
+        await _patch(ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}", body)
+        if body
+        else None
+    )
     if aliases is not None:
         async with _client(60) as client:
             got = _unwrap(
                 await client.put(
-                    f"/api/objects/{type_slug}/{object_id}/aliases",
+                    f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/aliases",
                     json={"aliases": aliases},
                     headers=_forward_headers(ctx),
                 )
@@ -1658,7 +1672,7 @@ async def objects_delete(
         return {"error": f"mode 는 block · detach 중 하나입니다: {mode}"}
     got = await _post(
         ctx,
-        f"/api/objects/{type_slug}/bulk-delete",
+        f"/api/objects/{_seg(type_slug)}/bulk-delete",
         {"ids": ids, "mode": mode, "apply": apply},
     )
     if apply and isinstance(got, dict):
@@ -1679,7 +1693,9 @@ async def object_restore(ctx: Context, type_slug: str, object_id: str, entry_id:
     없으면 거절하고 이유를 말한다. 되돌린 것도 이력에 한 줄로 남는다. **어느 시점으로
     갈지는 사람이 정한다** — 그 기록의 `snapshot` 을 보이고 확인을 받는다."""
     return await _post(
-        ctx, f"/api/objects/{type_slug}/{object_id}/restore", {"entry_id": entry_id}
+        ctx,
+        f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/restore",
+        {"entry_id": entry_id},
     )
 
 
@@ -1694,20 +1710,22 @@ async def object_merge(
     (`references`)을 돌려준다 — 사람에게 보이고 어느 쪽이 남을지 확인받는다. 되돌리기가
     없다. 가리키는 기록이 많으면(2만 건 넘음) 작업으로 돌고 도구가 기다린다."""
     if not apply:
-        loser = await _get(ctx, f"/api/objects/{type_slug}/{object_id}")
+        loser = await _get(ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}")
         if not isinstance(loser, dict) or "error" in loser:
             return loser
-        winner = await _get(ctx, f"/api/objects/{type_slug}/{into}")
+        winner = await _get(ctx, f"/api/objects/{_seg(type_slug)}/{_seg(into)}")
         if not isinstance(winner, dict) or "error" in winner:
             return winner
         return {
             "applied": False,
             "from": _brief(loser),
             "into": _brief(winner),
-            "references": await _get(ctx, f"/api/objects/{type_slug}/{object_id}/references"),
+            "references": await _get(
+                ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/references"
+            ),
             "next": "사람에게 보이고 어느 쪽이 남을지 확인받은 뒤 apply=True 로 부른다.",
         }
-    path = f"/api/objects/{type_slug}/{object_id}/merge"
+    path = f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/merge"
     got = await _post(ctx, path, {"into": into})
     if isinstance(got, dict) and "OBJECTS-0096" in str(got.get("error", "")):
         # 가리키는 기록이 많다(인기 모델) — 요청 안에서 안 끝나 작업으로 합친다.
@@ -1815,7 +1833,7 @@ async def attachment_remove(ctx: Context, attachment_id: str) -> Any:
     """붙은 첨부를 뗀다 — id 는 `object_get` 의 `attachments[].id`. 객체의 이력에 남는다.
 
     **사람이 떼라고 한 것만.** 잘못 올린 것을 고칠 때 쓴다 — 파일 자체는 저장소에 남는다."""
-    return await _delete(ctx, f"/api/attachments/{attachment_id}")
+    return await _delete(ctx, f"/api/attachments/{_seg(attachment_id)}")
 
 
 def _brief(detail: dict[str, Any]) -> dict[str, Any]:
@@ -1943,7 +1961,7 @@ async def bundle_undo(ctx: Context, run_id: str, apply: bool = False) -> Any:
     가리키는 것이 생긴 객체, 합치기(참조를 옮긴 것이라 손으로 되돌린다). 그 목록도 함께
     사람에게 보여 준다 — 「되돌렸다」 만 말하면 남은 것을 아무도 모른다."""
     job = await _post(
-        ctx, f"/api/bundles/runs/{run_id}/undo", None, {"apply": str(apply).lower()}
+        ctx, f"/api/bundles/runs/{_seg(run_id)}/undo", None, {"apply": str(apply).lower()}
     )
     return await _wait_job(ctx, job, JOB_WAIT_MAX)
 
@@ -1966,7 +1984,7 @@ async def relation_add(
     타입이면 된다. 안 맞으면 서버가 무엇만 되는지 이름으로 말하며 거절한다."""
     return await _post(
         ctx,
-        f"/api/objects/{type_slug}/{object_id}/relations",
+        f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/relations",
         {
             "relation": relation,
             "dst_object_id": dst_object_id,
@@ -1992,7 +2010,9 @@ async def relation_update(
     if properties is not None:
         body["properties"] = properties
     return await _patch(
-        ctx, f"/api/objects/{type_slug}/{object_id}/relations/{relation_id}", body
+        ctx,
+        f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/relations/{_seg(relation_id)}",
+        body,
     )
 
 
@@ -2003,7 +2023,9 @@ async def relation_remove(
     """관계를 **끊는다.** 되돌리기가 없다 — 관계는 기록이 아니라 두 기록 사이의 말이라
     진짜로 지운다(감사 기록에는 남는다). **틀리게 이은 것을 되돌리는 자리**다. 잘못
     이었는지 확실하지 않으면 끊지 말고 사람에게 `object_get` 결과를 보여 준다."""
-    return await _delete(ctx, f"/api/objects/{type_slug}/{object_id}/relations/{relation_id}")
+    return await _delete(
+        ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/relations/{_seg(relation_id)}"
+    )
 
 
 @tool()
@@ -2051,7 +2073,7 @@ async def task_status(ctx: Context, job_id: str, wait_seconds: int = 20) -> Any:
     `filestore_gc` …)가 돌려준 `job_id` 로. `wait_seconds`(최대 25) 동안 끝나기를 기다렸다가
     돌려준다 — 그래도 안 끝났으면 `status` 가 `running` 인 채로 오고, 그때 다시 부른다.
     **끝났다고 지어내지 않는다.** `next` 가 다음에 할 일을 말한다(종류마다 다르다)."""
-    job = await _get(ctx, f"/api/tasks/{job_id}")
+    job = await _get(ctx, f"/api/tasks/{_seg(job_id)}")
     return await _wait_job(ctx, job, float(wait_seconds))
 
 
@@ -2062,7 +2084,7 @@ async def task_apply(ctx: Context, job_id: str, wait_seconds: int = 20) -> Any:
     미리 본 뒤에 누군가 그 사이에 같은 것을 바꿨으면 서버가 거절한다(「미리 본 것과
     달라졌습니다」) — 그러면 다시 미리 본다. 오류가 있는 계획은 적용 작업 자체가 안 만들어진다.
     **사용자의 판단 없이 부르지 않는다.**"""
-    job = await _post(ctx, f"/api/tasks/{job_id}/apply", None)
+    job = await _post(ctx, f"/api/tasks/{_seg(job_id)}/apply", None)
     return await _wait_job(ctx, job, float(wait_seconds))
 
 
@@ -2102,7 +2124,7 @@ async def task_cancel(ctx: Context, job_id: str) -> Any:
     """작업을 **멈춘다** — 줄에서 기다리는 것은 바로, 도는 것은 단계 사이에서 멈춘다(그때까지
     커밋한 것은 남는다 — 지표는 다 센 지표까지). 시킨 사람만(시스템 관리자는 모두). 이미 끝난
     작업은 거절된다. **사용자가 멈추라고 한 것만** 멈춘다."""
-    job = await _post(ctx, f"/api/tasks/{job_id}/cancel", None)
+    job = await _post(ctx, f"/api/tasks/{_seg(job_id)}/cancel", None)
     return _job_view(job)
 
 
@@ -2133,7 +2155,7 @@ async def datasource_runs(ctx: Context, slug: str) -> Any:
     고침 · 그대로 · 오류 · 바깥에서 사라져 「사용 안 함」 으로 돌린 것 `deprecated` · 관계는
     `relations_*`) · 오류 행. 「어젯밤 동기화가 왜 실패했나」 · 「얼마나 들어왔나」 는 여기서.
     끝점을 못 찾아 **다음 동기화로 미룬 관계**는 `relations_waiting`. 시스템 관리자만."""
-    return await _get(ctx, f"/api/datasources/{slug}/runs")
+    return await _get(ctx, f"/api/datasources/{_seg(slug)}/runs")
 
 
 @tool()
@@ -2143,7 +2165,7 @@ async def datasource_preview(ctx: Context, slug: str, limit: int = 5) -> Any:
     관리자만."""
     return await _post(
         ctx,
-        f"/api/datasources/{slug}/preview",
+        f"/api/datasources/{_seg(slug)}/preview",
         None,
         params={"limit": max(1, min(limit, 50))},
     )
@@ -2168,7 +2190,7 @@ async def datasource_sync(ctx: Context, slug: str, apply: bool = False) -> Any:
     아직이면 `task_status(job_id)` 로 다시 묻는다. 결과(`result`)가 계획 · 기록이다."""
     job = await _post(
         ctx,
-        f"/api/datasources/{slug}/sync",
+        f"/api/datasources/{_seg(slug)}/sync",
         None,
         params={"apply": "true" if apply else "false"},
     )
@@ -2360,7 +2382,7 @@ async def metric_query(
         asked: list[tuple[str, Any]] = [("name", dims[0])]
         if search:
             asked.append(("q", search))
-        return await _get(ctx, f"/api/metrics/{slug}/dims", params=asked)
+        return await _get(ctx, f"/api/metrics/{_seg(slug)}/dims", params=asked)
     params: list[tuple[str, Any]] = []
     if dims:
         params.append(("dims", ",".join(dims)))
@@ -2381,7 +2403,7 @@ async def metric_query(
         params.append(("composition", "true" if composition is True else str(composition)))
     for name, value in (filters or {}).items():
         params.append((f"d.{name}", "" if value is None else str(value)))
-    got = await _get(ctx, f"/api/metrics/{slug}/{where}", params=params)
+    got = await _get(ctx, f"/api/metrics/{_seg(slug)}/{_seg(where)}", params=params)
     if isinstance(got, dict) and "error" not in got and "total" not in got:
         # 자취 점수가 「몇 건인가」 를 읽는 자리 — 모양마다 세는 것이 다르다.
         if "cells" in got:
@@ -2542,7 +2564,7 @@ async def metric_analyze(
     for dim_name, value in (filters or {}).items():
         params.append((f"d.{dim_name}", "" if value is None else str(value)))
     params.append(("compact", "true" if compact else "false"))
-    path = f"/api/metrics/{slug}/analysis/{name}"
+    path = f"/api/metrics/{_seg(slug)}/analysis/{_seg(name)}"
     if name in ("sprt", "changes") and (options or {}).get("by"):
         path += "/scan"  # 값마다 훑기 — 응답 모양이 달라 경로가 따로다
     return await _get(ctx, path, params=params)
@@ -2577,7 +2599,7 @@ async def metric_alerts(ctx: Context, slug: str | None = None, limit: int = 20) 
         return events
     if slug is None:
         return {"events": events}
-    alerts = await _get(ctx, f"/api/metrics/{slug}/alerts")
+    alerts = await _get(ctx, f"/api/metrics/{_seg(slug)}/alerts")
     if not isinstance(alerts, list):
         return alerts
     return {
@@ -2656,7 +2678,7 @@ async def metric_define(
             "/api/metrics/plan",
             {"slug": slug, "source_type_slug": source_type_slug, "spec": spec},
         )
-    existing = await _get(ctx, f"/api/metrics/{slug}")
+    existing = await _get(ctx, f"/api/metrics/{_seg(slug)}")
     exists = isinstance(existing, dict) and existing.get("slug") == slug
     # 비운 것은 안 보낸다 — 고칠 때는 그대로 두고, 만들 때는 서버의 기본(매일 밤 · 켜짐).
     extra = {
@@ -2667,7 +2689,7 @@ async def metric_define(
     if exists:
         saved = await _patch_with_params(
             ctx,
-            f"/api/metrics/{slug}",
+            f"/api/metrics/{_seg(slug)}",
             {"label": label, "description": description, "spec": spec, **extra},
             {"recompute": "true"},
         )
@@ -2699,7 +2721,7 @@ async def metric_recompute(ctx: Context, slug: str, wait_seconds: float = 20.0) 
     (되면 바뀐 기간만) 세므로 부를 일이 드물다. 같은 지표의 작업이 줄에서 기다리고 있으면
     그것을 전부 세기로 올려 돌려준다(이미 도는 중이면 새로 넣는다). **작업이 된다** —
     `wait_seconds` 만큼 기다렸다가 돌려주고, 아직이면 `task_status(job_id)` 로 다시 묻는다."""
-    job = await _post(ctx, f"/api/metrics/{slug}/recompute", None)
+    job = await _post(ctx, f"/api/metrics/{_seg(slug)}/recompute", None)
     return await _wait_job(ctx, job, wait_seconds)
 
 
@@ -2711,7 +2733,7 @@ async def metric_runs(ctx: Context, slug: str) -> Any:
     그 계산이 쓴 **규칙 판** — 지문 · 규칙 수 · 그 규칙을 저장한 때 · 사람). 「값이 왜
     그대로인가」 · 「언제 셌나」 · 「지난달과 왜 다른가(규칙이 바뀌었나)」 는 여기서 — 실패한
     계산은 옛 값을 그대로 두고 이유를 남긴다."""
-    return await _get(ctx, f"/api/metrics/{slug}/runs")
+    return await _get(ctx, f"/api/metrics/{_seg(slug)}/runs")
 
 
 @tool()
@@ -2733,12 +2755,14 @@ async def metric_home(
     **그 부서의 관리자만** 올리고 내린다(목록 통계를 홈에 올리는 것과 같다). 홈은 그 부서
     사람 모두가 보는 자리다 — 사용자가 올리자고 한 것만 올린다."""
     if workspace_slug is None:
-        return await _get(ctx, f"/api/metrics/{slug}/home")
+        return await _get(ctx, f"/api/metrics/{_seg(slug)}/home")
     if remove:
-        return await _delete(ctx, f"/api/metrics/{slug}/home", {"workspace": workspace_slug})
+        return await _delete(
+            ctx, f"/api/metrics/{_seg(slug)}/home", {"workspace": workspace_slug}
+        )
     return await _put(
         ctx,
-        f"/api/metrics/{slug}/home",
+        f"/api/metrics/{_seg(slug)}/home",
         {"workspace_slug": workspace_slug, "split": split},
     )
 

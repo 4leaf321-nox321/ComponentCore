@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from guards import seg as _seg
 from mcp.server.fastmcp import Context
 from ontology import _delete, _get, _post, tool
 
@@ -39,7 +40,7 @@ async def ontology_links(ctx: Context, kind: str, id: str) -> Any:
     base = _base(kind)
     if base is None:
         return {"error": f"kind 는 part · jig 중 하나입니다: {kind}"}
-    return await _get(ctx, f"/api/{base}/{id}/ontology")
+    return await _get(ctx, f"/api/{_seg(base)}/{_seg(id)}/ontology")
 
 
 @tool()
@@ -57,7 +58,9 @@ async def ontology_link(
     if base is None:
         return {"error": f"kind 는 part · jig 중 하나입니다: {kind}"}
     return await _post(
-        ctx, f"/api/{base}/{id}/ontology/links", {"relation": relation, "object_id": object_id}
+        ctx,
+        f"/api/{_seg(base)}/{_seg(id)}/ontology/links",
+        {"relation": relation, "object_id": object_id},
     )
 
 
@@ -69,7 +72,7 @@ async def ontology_unlink(ctx: Context, kind: str, id: str, link_id: str) -> Any
     base = _base(kind)
     if base is None:
         return {"error": f"kind 는 part · jig 중 하나입니다: {kind}"}
-    return await _delete(ctx, f"/api/{base}/{id}/ontology/links/{link_id}")
+    return await _delete(ctx, f"/api/{_seg(base)}/{_seg(id)}/ontology/links/{_seg(link_id)}")
 
 
 @tool()

@@ -249,6 +249,11 @@ DOE 형상은 **다른 프로세스**가 만든다(`doe.services._build_shape`, 
   진짜 앱에 붙여 보는 시험은 `backend/tests/api/test_mcp_tools.py` 가 가짜 `mcp` 로 도구 함수만
   꺼내 ASGI 로 돌린다.
 - MCP 에 규칙을 두지 않는다. 사용자의 PAT 를 백엔드에 그대로 넘기고 검증 · 권한은 백엔드가 한다.
+  **좁히는 것만 둘**([ADR 0015](docs/adr/0015-MCP-의-위험-도구는-시스템-관리자만-인자는-경로를-못-바꾼다.md),
+  `mcp_server/guards.py`): 위험 도구(`DESTRUCTIVE_TOOLS`)는 MCP 로는 시스템 관리자만, 도구 인자는
+  경로를 못 바꾼다. 새 도구를 더하면 — 주소에 넣는 인자는 `f"/api/works/{_seg(work_id)}"` 처럼
+  `_seg(…)` 로, 쿼리는 주소에 잇지 말고 `params=` 로, 지우기 · 멈추기 · 되돌리기면
+  `DESTRUCTIVE_TOOLS` 에(`tests/test_guards.py` 가 소스를 훑고, `test_server.py` 가 이름을 본다).
 - **도구는 늘 dict 하나를 돌려준다.** FastMCP 는 리스트를 항목마다 다른 content 로 쪼개 클라이언트가
   첫 항목만 읽는다(실측). 큰 것(삼각형 · 진행 로그)은 빼고 요약만.
 - 가이드(`guide/GUIDE.md`)를 서버가 쥔다. 노드 종류를 더하면 가이드의 `recipe` 절도 고친다.
