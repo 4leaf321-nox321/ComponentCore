@@ -219,14 +219,34 @@ BACKUP_DIR=/home/<계정>/backup/<slug>
 적어 두면 앱이 마지막 덤프 시각을 읽어 **36시간이 넘으면 홈의 「남은 일」 에
 올린다.** 안 적으면 백업이 멈춘 것을 **복구가 필요한 날**에야 알게 된다.
 
+작업물 미러는 원본에서 사라진 파일을 **바로 지우지 않는다** — 그날의 `filestore-deleted/<날짜>/`
+로 옮겨 14일 둔다(`KEEP_DELETED_DAYS`). 몇 개만 되살릴 때는
+`rsync -a ~/backup/<slug>/filestore-deleted/<날짜>/ <작업물 폴더>/`. 한 번에 미러의 절반 넘게(그리고
+100개 넘게) 지우게 되면 그날은 지우지 않고 `LAST_BACKUP.txt` 와 로그에 「경고」 를 남긴다 — 원본이
+비었거나 다른 곳을 가리키는지 보고, 정말 지운 것이면 한 번만 `ALLOW_MASS_DELETE=1` 로 돌린다.
+
 ### 한 번은 실제로 복구해 본다
 
 ```bash
-./restore.sh -b ~/backup/<slug> -d <slug>_restore_check
+sudo ./restore.sh -b ~/backup/<slug> -d <slug>_restore_check
 ```
 
 받아만 두고 복구를 해 본 적이 없는 백업은 백업이 아니다. `restore.sh` 는 되돌린 뒤
 **DB 가 가리키는 파일이 실제로 있는지 세어 본다** — 하나라도 없으면 거기서 멈춘다.
+
+**DB 가 있는 서버에서 sudo 로** 돌린다 — DB 만들기 · 이름 바꾸기는 그 서버의 postgres 계정이 한다
+(앱 계정에는 DB 를 만들 권한을 주지 않는다). 실제로 운영을 되돌릴 때(`-d <slug> -f`)는 앱 · 워커 ·
+MCP 를 먼저 멈춘다 — 접속이 남아 있으면 아무것도 바꾸지 않고 누가 붙었는지 적고 멈춘다:
+
+```bash
+sudo systemctl stop <slug> <slug>-worker <slug>-mcp
+sudo ./restore.sh -b ~/backup/<slug> -d <slug> -F <작업물 폴더> -f
+```
+
+덤프를 먼저 읽어 보고 → 임시 DB(`<slug>__restoring`, 지금 DB 와 같은 정렬)에 풀어 오류 · 마이그레이션
+판을 본 뒤에야 → 이름을 바꾼다. 지금 DB 는 지우지 않고 `<slug>__before_restore_<시각>` 으로 남긴다 —
+앱을 띄워 확인한 뒤 끝에 적힌 `dropdb` 로 지운다. 작업물은 백업의 것을 더하고 덮을 뿐 백업 뒤에 올린
+파일은 지우지 않는다. 비어 있지 않은 작업물 폴더로 되돌리려면 `-f` 가 있어야 한다.
 
 ---
 
