@@ -12,6 +12,7 @@ import hashlib
 import os
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -125,3 +126,133 @@ def test_시스템_관리자만_정리한다(client: TestClient, member: Signed,
     # 넣는 순간에 거절한다 — 몇 분 뒤 「실패」 로 알게 하지 않는다.
     assert planned.status_code == 403, planned.text
     assert "시스템 관리자" in planned.json()["error"]["message"]
+
+
+# --- 다른 DB 의 저장소일 때 — 자동 정리는 멈추고 알린다(SP ADR 0098 §4 · 0101 §3 · 0102 §1)
+
+
+def _stored(root: Path, n: int, *, days: float) -> str:
+    """내용 주소 모양의 파일 하나 — `days` 일 전에 쓴 것처럼. 상대 경로를 돌려준다."""
+    digest = f"{n:064x}"
+    relative = f"{digest[:2]}/{digest[2:4]}/{digest}"
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+    when = time.time() - days * 86_400
+    os.utime(path, (when, when))
+    return relative
+
+
+def _halt_notices(db: Session, email: str) -> list[Any]:
+    from sqlalchemy import select
+
+    from app.modules.accounts.models import User
+    from app.modules.notifications import services as notifications
+    from app.modules.notifications.models import Notification
+
+    db.expire_all()
+    user_id = db.scalar(select(User.id).where(User.email == email))
+    return list(
+        db.scalars(
+            select(Notification).where(
+                Notification.user_id == user_id,
+                Notification.kind == notifications.FILES_CLEANUP_HALTED,
+            )
+        )
+    )
+
+
+def test_저장소_대부분이_고아면_자동_정리는_지우지_않고_관리자에게_알린다(
+    store: Path, db: Session, admin: Signed
+) -> None:
+    """다른 DB 에 붙은 워커가 같은 저장소를 보면 그 DB 가 모르는 파일이 모두 고아로 보여 다
+    지워졌다(SP 개발 환경의 첨부 원본 16개). 하루 지난 고아 16개에 오늘 올린 파일 하나를
+    더해도 「전부 고아」 를 비켜 가지 않는다 — 오늘 올린 고아도 「모르는 것」 이다. 멈추면
+    알리고, 같은 날은 또 알리지 않는다."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import delete
+
+    from app import worker
+    from app.modules.notifications import services as notifications
+    from app.modules.notifications.models import Notification
+
+    for n in range(16):
+        _stored(store, n, days=2)
+    _stored(store, 99, days=0)  # 오늘 올렸다 — 어차피 지우지 않는다
+    (store / gc.INCOMING).mkdir()
+    temp = store / gc.INCOMING / "tmpleft"
+    temp.write_bytes(b"x")
+    os.utime(temp, (0, 0))
+    db.execute(
+        delete(Notification).where(Notification.kind == notifications.FILES_CLEANUP_HALTED)
+    )
+    db.commit()
+
+    found = gc.scan(db)
+    assert (len(found.orphans), found.recent, found.scanned) == (16, 1, 17), found
+    assert "저장소의 파일 17개 가운데 17개" in gc.looks_foreign(found)
+    worker._clean_orphans()
+    assert len(list(store.glob("*/*/*"))) == 17, "자동 정리는 지우지 않았다"
+    assert temp.exists(), "저장소가 남의 것일 수 있어 임시 파일도 그대로"
+    sent = _halt_notices(db, admin.email)
+    assert len(sent) == 1, sent
+    assert sent[0].title == "첨부 저장소의 자동 정리를 멈췄습니다"
+    assert "임시 파일(_incoming) 1개의 정리도 함께 미룹니다" in (sent[0].body or "")
+    assert "데이터 작업 「고아 첨부 파일 정리」" in (sent[0].body or "")
+    assert sent[0].link == "/admin/server"
+
+    worker._clean_orphans()
+    assert len(_halt_notices(db, admin.email)) == 1, "같은 날 또 알리지 않는다"
+    later = datetime.now(UTC) + gc.HALT_NOTICE_EVERY + timedelta(hours=1)
+    assert gc.halt(db, found, "까닭", now=later) is True, "하루가 지나면 다시 알린다"
+
+
+def test_보통의_고아는_지우고_작은_저장소가_거의_다_고아면_멈춘다(
+    store: Path, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app import worker
+
+    held = {_stored(store, 1000, days=5)}
+    monkeypatch.setattr(gc, "_referenced", lambda _db: held)
+    for n in range(16):
+        _stored(store, n, days=2)
+    found = gc.scan(db)
+    assert (len(found.orphans), found.scanned) == (16, 17), found
+    assert gc.looks_foreign(found), "17개 가운데 16개가 고아 — 멈춘다"
+    worker._clean_orphans()
+    assert len(list(store.glob("*/*/*"))) == 17
+
+    # 보통의 저장소 — 가리키는 파일 사이의 고아는 지운다.
+    held |= {_stored(store, 2000 + n, days=5) for n in range(40)}
+    found = gc.scan(db)
+    assert (len(found.orphans), found.scanned) == (16, 57), found
+    assert gc.looks_foreign(found) == ""
+    worker._clean_orphans()
+    left = {path.relative_to(store).as_posix() for path in store.glob("*/*/*")}
+    assert left == held, "고아만 지우고 가리키는 것은 남긴다"
+
+    # 고아 둘까지는 비율을 보지 않는다 — 첨부 몇 개짜리 저장소에서 한두 개를 뗀 것.
+    assert gc.looks_foreign(gc.Found(orphans=[("a", 1), ("b", 1)], scanned=3)) == ""
+    assert gc.looks_foreign(gc.Found(orphans=[("a", 1), ("b", 1), ("c", 1)], scanned=5))
+    assert gc.looks_foreign(gc.Found(orphans=[("a", 1)], scanned=1)), "전부면 하나라도"
+    # 사진 일괄 「교체」 다음 날 — 옛 100장이 고아, 오늘 올린 새 100장은 가리킨다: 정상.
+    old = [(str(n), 1) for n in range(100)]
+    assert gc.looks_foreign(gc.Found(orphans=old, scanned=200)) == ""
+
+
+def test_정리_계획은_남의_저장소_같으면_요약에_경고를_싣는다(
+    store: Path, client: TestClient, admin: Signed
+) -> None:
+    for n in range(5):
+        _stored(store, n, days=2)
+    made = client.post(
+        "/api/tasks", data={"kind": "filestore_gc", "params": "{}"}, headers=admin.headers
+    )
+    assert made.status_code == 202, made.text
+    job = finish_job(client, admin, made.json())
+    assert job["status"] == "done", job
+    result = job["result"]
+    assert result["applied"] is False and result["orphans"] == 5
+    assert result["warnings"] and "다른 DB 의 저장소" in result["warnings"][0]
+    assert " — 경고: 저장소의 파일 5개 가운데 5개" in result["summary"]

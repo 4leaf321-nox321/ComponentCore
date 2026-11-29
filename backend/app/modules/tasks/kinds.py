@@ -873,6 +873,7 @@ def filestore_gc(work: Work) -> dict[str, Any]:
     found = gc.scan(work.db, progress=work.progress)
     size = _megabytes(found.orphan_bytes + found.temp_bytes)
     if not work.params.get("apply"):
+        foreign = gc.looks_foreign(found)
         return {
             "applied": False,
             "ok": bool(found.orphans or found.temp),
@@ -882,10 +883,13 @@ def filestore_gc(work: Work) -> dict[str, Any]:
             "recent": found.recent,
             "scanned": found.scanned,
             "sample": [relative for relative, _ in found.orphans[: gc.SAMPLE]],
+            # 저장소 대부분이 고아 — 적용 전에 사람이 읽을 경고(자동 정리는 여기서 멈춘다).
+            "warnings": [foreign] if foreign else [],
             "summary": (
                 f"지울 것 — 고아 파일 {len(found.orphans):,}개 · 임시 파일 "
                 f"{len(found.temp):,}개({size}) · 훑은 파일 {found.scanned:,}개 · 하루가 안 "
-                f"지나 남길 것 {found.recent:,}개"
+                f"지나 남길 것 {found.recent:,}개" + (f" — 경고: {foreign}" if foreign else "")
+                # 화면은 이 종류의 결과에서 요약 한 줄을 그대로 보인다 — 경고도 거기에.
             ),
         }
     work.progress("지우기", 0, 0)

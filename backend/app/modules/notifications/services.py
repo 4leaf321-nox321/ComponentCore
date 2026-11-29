@@ -45,6 +45,10 @@ METRIC_ALERT = "metric.alert"
 METRIC_ALERT_FAILED = "metric.alert.failed"
 """내 경보를 돌리지 못했다(지표 정의가 바뀌어 기준이 사라졌다 등). 처음 한 번만 — 다시 되면
 조용히 돌아온다."""
+FILES_CLEANUP_HALTED = "files.cleanup_halted"
+"""첨부 저장소의 자동 정리가 저장소 대부분을 지우려 해 멈췄다(`files/gc.halt`) — 다른 DB 의
+저장소를 보고 있을 수 있다. 사람이 정리할 때까지 차례마다 멈추므로 **하루에 한 번만**
+알린다."""
 
 
 def notify(
