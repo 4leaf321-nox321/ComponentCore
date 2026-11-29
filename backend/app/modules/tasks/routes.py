@@ -206,7 +206,7 @@ def create_job(
         # 워커가 돌릴 때도 다시 보지만(`services.run`), 넣는 순간에 거절해야 사람이 몇 분 뒤가
         # 아니라 지금 안다.
         raise Forbidden(code("JOBS", 24), f"{spec.label}은(는) 시스템 관리자만 돌립니다.")
-    reserved = sorted(key for key in ("apply", "needs_scope") if key in parsed)
+    reserved = sorted(key for key in ("apply", "needs_scope", "human_only") if key in parsed)
     if reserved:
         # 계획 없이 곧장 적용하는 길을 막는다 — 적용은 계획을 본 뒤 `/{id}/apply` 로만.
         raise AppError(
@@ -247,6 +247,13 @@ def get_job(
     return _out(db, services.get_visible(db, user, job_id))
 
 
+#: **그 일 자체가 사람만 적용하는** 작업 종류 — 인자의 `human_only` 와 함께 본다. 인자만 보면
+#: 그 표지가 생기기 전에 세운 계획은 토큰으로 적용된다(SP 2026-11-27 점검). 부서 자료
+#: 이동(`workspaces.services.REASSIGN_KIND` — tasks 가 workspaces 를 import 하지 않게 이름만
+#: 적는다).
+HUMAN_ONLY_KINDS = frozenset({"workspace_reassign"})
+
+
 def _require_apply_scope(request: Request, plan_job: Job) -> None:
     """이 계획을 적용할 범위가 토큰에 있나 — **사람 세션에는 범위가 없다**(None 이면 통과).
 
@@ -255,6 +262,19 @@ def _require_apply_scope(request: Request, plan_job: Job) -> None:
     """
     needed = (plan_job.params or {}).get("needs_scope")
     granted: list[str] | None = getattr(request.state, "token_scopes", None)
+    human_only = (
+        bool((plan_job.params or {}).get("human_only")) or plan_job.kind in HUMAN_ONLY_KINDS
+    )
+    if human_only and granted is not None:
+        # **사람만 적용하는 계획** — 토큰으로는 계획을 세울 길도 없는 일(부서 자료 통째
+        # 옮기기). 전에는 `needs_scope` 가 없어 `objects:write` 토큰이 남이 세운 계획을
+        # 적용했다(SP ADR 0098 §2 · 0101 §4).
+        raise AppError(
+            code("JOBS", 31),
+            "이 작업의 적용은 사람이 화면에서 합니다 — 토큰(AI · 스크립트)으로는 하지 "
+            "않습니다.",
+            status=403,
+        )
     if needed and granted is not None and needed not in granted:
         raise AppError(
             code("JOBS", 18),

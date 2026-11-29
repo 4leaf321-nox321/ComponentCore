@@ -201,14 +201,23 @@ def register_platform() -> None:
         scopes.register_read_only_post_pattern(pattern)
     scopes.register_read_only_post_pattern("/api/objects/*/resolve-many")
     scopes.register_read_only_post("/api/rdf/query")
+    # 태그 묶음과 비슷한 기록(`POST /api/objects/{타입}/similar`) — 태그를 본문에 싣는 묻기다.
+    # 안 열면 `objects:write` 를 요구해, 읽기 토큰의 AI 는 「전에 비슷한 것」 을 못 찾았다(SP).
+    scopes.register_read_only_post_pattern("/api/objects/*/similar")
     scopes.register_read_scope("/api/core", coreapi_routes.SCOPE)
     scopes.register_write_scope("/api/datasources", "objects:write")
+    # 그러나 **정의를 바꾸는 두 자리는 정의 범위다** — RA 보고서 기록 타입 만들기와 코어 구독
+    # (허브의 정의를 받아 적용 · 보류된 정의 변경 승인). 전에는 `objects:write` 만 받은 토큰이
+    # 이 길로 타입 · 칸을 만들었다(「객체만 넣게」 하려던 토큰, SP ADR 0098 §2).
+    scopes.register_write_scope("/api/datasources/ra-report-type", "ontology:write")
+    scopes.register_write_scope("/api/datasources/core-subscriptions", "ontology:write")
     scopes.register_write_scope("/api/metrics", "ontology:write")
     scopes.register_read_only_post("/api/metrics/plan")
     scopes.register_write_scope("/api/review", "objects:write")
     scopes.register_read_only_post("/api/review/plan")
     # CompCore 의 것 — 레시피 검증 · 미리보기는 POST 지만 아무것도 안 바꾼다.
-    scopes.register_read_only_post("/api/cad/recipe/")
+    # 그 아래 한 마디(`check` · `preview` · `drawing` …)만 — 읽기 POST 는 주소 하나씩 연다.
+    scopes.register_read_only_post_pattern("/api/cad/recipe/*")
 
 
 def _mount_spa(app: FastAPI, settings: Settings) -> None:

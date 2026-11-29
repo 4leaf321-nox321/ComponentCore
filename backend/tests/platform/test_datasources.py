@@ -1590,3 +1590,34 @@ def test_차례는_소스를_돌기_직전에_다시_읽는다(
     result = _round(db, [first["slug"], later["slug"]])
     statuses = {one["slug"]: one["status"] for one in result["sources"]}
     assert statuses == {first["slug"]: "ok", later["slug"]: "skipped"}
+
+
+def test_타이머는_정지된_시스템_관리자의_권한을_빌리지_않는다(
+    db: Session, admin: Signed, workspace: Any
+) -> None:
+    """사람 없이 도는 동기화는 시스템 관리자 하나를 대신 세운다(`_actor`). 가장 먼저 만든
+    관리자가 정지돼 있어도 그 계정의 권한으로 돌았다 — 작업 틀은 정지된 사람의 작업을
+    막는데(SP ADR 0098 §3). 알림도 정지 · 삭제된 관리자에게는 안 간다."""
+    from app.modules.accounts.models import User
+    from app.modules.notifications import services as notifications
+    from tests.platform.conftest import _make_user
+
+    early = _make_user(db, workspace, label="정지된관리자", is_system_admin=True, role="admin")
+    early.status = "suspended"
+    early.created_at = datetime(2000, 1, 1, tzinfo=UTC)
+    db.commit()
+
+    actor = services._actor(db, None)
+    assert actor.id != early.id and actor.status == "active", actor.email
+    sent_to = set(
+        db.scalars(
+            select(User.id).where(
+                User.is_system_admin.is_(True),
+                User.status == "active",
+                User.deleted_at.is_(None),
+            )
+        )
+    )
+    assert early.id not in sent_to
+    assert notifications.notify_system_admins(db, kind="test", title="t") == len(sent_to)
+    db.rollback()

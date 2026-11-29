@@ -2388,7 +2388,13 @@ def _actor(db: Session, user: User | None) -> User:
         return user
     found = db.scalar(
         select(User)
-        .where(User.is_system_admin.is_(True), User.deleted_at.is_(None))
+        .where(
+            User.is_system_admin.is_(True),
+            User.deleted_at.is_(None),
+            # **정지된 관리자를 빌리지 않는다** — 작업 틀은 정지된 사람의 작업을 막는데, 이
+            # 길만 그 계정의 권한으로 동기화를 돌렸다(SP ADR 0098 §3).
+            User.status == "active",
+        )
         .order_by(User.created_at)
     )
     if found is None:

@@ -455,3 +455,53 @@ def test_작업_화면의_종류_목록에_뜬다(client: TestClient, admin: Sig
     found = kinds["workspace_reassign"]
     assert found["two_step"] is True and found["needs_file"] is False
     assert found["label"] == "부서 자료 이동" and found["max_file_bytes"] is None
+
+
+def test_부서_자료_이동의_적용은_사람만_토큰은_계획이_있어도_못_한다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """계획에 범위 표지(`needs_scope`)가 없어 `objects:write` 토큰이 남이 세운 부서 통째 옮기기
+    계획을 적용했다(SP ADR 0098 §2 · 0101 §4). 이제는 사람의 세션만 — 표지(`human_only`)가 없는
+    옛 계획도 종류로 막는다."""
+    part = _make_type(client, admin, label="부품", key_policy="optional")
+    source = _space(client, admin, db, "없어지는 팀")
+    target = _space(client, admin, db, "합쳐지는 팀")
+    moving = _make_object(client, admin, part, label="부품 1", workspace_slug=source.slug)
+    planned = reassign_plan(client, admin, source.slug, target.slug, ["objects"])
+    assert planned["params"]["human_only"] is True, planned["params"]
+    made = client.post(
+        "/api/auth/tokens",
+        json={"name": f"t-{uuid.uuid4().hex[:8]}", "scopes": ["read", "objects:write"]},
+        headers=admin.headers,
+    )
+    token = {"Authorization": f"Bearer {made.json()['token']}"}
+
+    for path, body in (
+        (f"/api/tasks/{planned['id']}/apply", None),
+        ("/api/tasks/apply", None),
+    ):
+        if path.endswith("/tasks/apply"):
+            got = client.post(path, json={"ids": [planned["id"]]}, headers=token)
+            assert got.status_code == 200, got.text
+            assert "사람이 화면에서" in str(got.json()), got.text
+        else:
+            got = client.post(path, json=body, headers=token)
+            assert got.status_code == 403 and "사람이 화면에서" in got.text, got.text
+
+    # 표지가 없는 옛 계획도 종류로 막는다.
+    db.execute(
+        update(Job)
+        .where(Job.id == uuid.UUID(planned["id"]))
+        .values(params={k: v for k, v in planned["params"].items() if k != "human_only"})
+    )
+    db.commit()
+    old = client.post(f"/api/tasks/{planned['id']}/apply", headers=token)
+    assert old.status_code == 403 and "사람이 화면에서" in old.text, old.text
+
+    db.expire_all()
+    row = db.get(ObjectInstance, uuid.UUID(moving["id"]))
+    assert row is not None and row.owner_workspace_id == source.id, "아무것도 안 옮겼다"
+
+    # 사람의 세션은 된다.
+    applied = client.post(f"/api/tasks/{planned['id']}/apply", headers=admin.headers)
+    assert applied.status_code == 202, applied.text

@@ -252,7 +252,13 @@ def reassign_workspace(
     job = job_services.enqueue(
         db,
         kind=services.REASSIGN_KIND,
-        params={"slug": slug, "target_slug": payload.target_slug, "kinds": payload.kinds},
+        params={
+            "slug": slug,
+            "target_slug": payload.target_slug,
+            "kinds": payload.kinds,
+            # 적용은 사람만 — 적용 자리(`/api/tasks/{id}/apply`)가 다시 묻는다(SP ADR 0098 §2).
+            "human_only": True,
+        },
         user=admin,
         workspace_id=None,
     )
