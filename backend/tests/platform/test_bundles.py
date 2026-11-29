@@ -600,3 +600,47 @@ def test_바뀐_것이_없는_무덤만의_묶음은_판을_안_남긴다(
     assert done["tombstones"]["rows"][0]["action"] == "unchanged", done
     db.expire_all()
     assert runs() == before
+
+
+def test_무덤의_식별자가_부서_여럿에_맞으면_아무것도_지우지_않고_줄_오류다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """범위가 부서인 타입은 부서마다 같은 식별자를 쓴다(`key_scope="workspace"`). 허브가 보낸
+    무덤(삭제 표식)을 식별자로 찾을 때 **그중 아무것이나 집어** 다른 부서의 객체를 지울 수
+    있었다(SP ADR 0098 §1). 이제는 어느 것인지 모른다고 줄 오류로 남기고 둘 다 그대로다."""
+    from app.modules.workspaces.models import Workspace
+    from tests.platform.test_ontology import _make_object
+
+    other = Workspace(slug=f"o-{uuid.uuid4().hex[:8]}", name="다른 부서")
+    db.add(other)
+    db.commit()
+    part = _make_type(
+        client, admin, label="부품", key_policy="optional", key_scope="workspace"
+    )
+    here = _make_object(client, admin, part, label="여기 것", key="K-1")["id"]
+    there = _make_object(
+        client, admin, part, label="저기 것", key="K-1", workspace_slug=other.slug
+    )["id"]
+
+    done = bundle_import(
+        client,
+        admin,
+        {
+            "tombstones": {"objects": [{"type_slug": part, "key": "K-1"}], "relations": []},
+            "source": "hub",
+            "apply": True,
+        },
+    )
+    row = done["tombstones"]["rows"][0]
+    assert row["action"] == "error", row
+    assert "부서 여럿에 있어 어느 것인지 모릅니다" in row["message"], row
+    from app.modules.objects.models import ObjectInstance
+
+    db.expire_all()
+    rows = db.scalars(
+        select(ObjectInstance).where(
+            ObjectInstance.id.in_([uuid.UUID(here), uuid.UUID(there)])
+        )
+    ).all()
+    assert len(rows) == 2
+    assert all(one.deleted_at is None and one.status == "active" for one in rows), rows

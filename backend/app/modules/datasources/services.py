@@ -1083,9 +1083,9 @@ def _sync_body(
         # 찾기 · 무덤)은 타지 않는다: 이 소스는 객체를 만들지 않는다.
         run.rows_seen = len(fetched.rows)
         edges = [edge_row(mapping.relations, raw) for raw in fetched.rows]
-        # **「더하기」 면 끝점을 못 찾은 줄이 나머지를 막지 않는다** — 이 소스는 매번 전량을
-        # 읽으니 다음 동기화가 저절로 다시 넣는다. 「파일대로 맞춤」 은 그대로 엄격하다 —
-        # 건너뛴 줄이 「파일에 없는 선」 으로 읽혀 있는 선을 끊을 수 있다.
+        # **끊겨 온 표는 계획만 세운다** — 객체 쪽 · RA 쪽과 같다. 「파일대로 맞춤」 은 온
+        # 목록에 없는 선을 끊으므로, 앞 5만 행만 받은 채 적용하면 뒤에 있던 진짜 선이 끊기고
+        # 실행은 「실패」 로만 남았다(끊김을 적용한 뒤에 봤다, SP ADR 0102 §2).
         only_counts, only_errors, waiting, edges_ok = _apply_edges(
             db,
             user,
@@ -1094,13 +1094,17 @@ def _sync_body(
             edges,
             [],
             mode=mapping.relations.mode,
-            apply=apply,
+            apply=apply and not fetched.truncated,
+            # **「더하기」 면 끝점을 못 찾은 줄이 나머지를 막지 않는다** — 이 소스는 매번
+            # 전량을 읽으니 다음 동기화가 저절로 다시 넣는다. 「파일대로 맞춤」 은 그대로
+            # 엄격하다 — 건너뛴 줄이 「파일에 없는 선」 으로 읽혀 있는 선을 끊을 수 있다.
             skip_missing=mapping.relations.mode == "add",
             max_rows=max(len(edges), bulk.MAX_ROWS),
         )
         if fetched.truncated:
             only_errors.append(
-                f"행이 {odata.MAX_ROWS}개를 넘어 끊었습니다 — `$filter` 로 나눠 동기화하세요."
+                f"행이 {odata.MAX_ROWS}개를 넘어 끊었습니다 — `$filter` 로 나눠 동기화하세요. "
+                "아무것도 적용하지 않았습니다."
             )
         ok = (
             edges_ok
@@ -1355,9 +1359,9 @@ def _sync_body(
     if held_back:
         warnings.append(
             f"바깥에서 한꺼번에 {held_back}건이 오지 않았습니다 — 이 소스가 넣어 쓰는 것의 "
-            "절반이 넘어 사용 중지하지 않았습니다(받은 행은 반영했습니다). 바깥 표의 필터 · "
-            "권한 · 쪽 넘김을 확인하세요. 정말 사라진 것이면 객체 화면에서 골라 사용 "
-            "중지하세요 — 그 뒤로는 멈추지 않습니다."
+            "절반이 넘거나 전부라 사용 중지하지 않았습니다(받은 행은 반영했습니다). 바깥 "
+            "표의 필터 · 권한 · 쪽 넘김을 확인하세요. 정말 사라진 것이면 객체 화면에서 골라 "
+            "사용 중지하세요 — 그 뒤로는 멈추지 않습니다."
         )
     run.status = "failed" if relations_failed or held_back else "ok"
     run.applied = True
@@ -1709,8 +1713,8 @@ def _sync_ra(
         # 대조 시각을 안 옮긴다 — 다음 차례에 다시 대조하고, 그사이 사람이 본다.
         warnings.append(
             f"전량 대조에서 보고서 {held_back}건이 한꺼번에 수신되지 않았습니다 — 보유한 "
-            "것의 절반이 넘어 「원본에서 내려감」 을 표시하지 않았습니다. RA 읽기 계정의 "
-            "권한과 선택한 조직을 확인하세요(수신한 보고서는 반영했습니다)."
+            "것의 절반이 넘거나 전부라 「원본에서 내려감」 을 표시하지 않았습니다. RA 읽기 "
+            "계정의 권한과 선택한 조직을 확인하세요(수신한 보고서는 반영했습니다)."
         )
     elif full:
         source.reconciled_at = now
@@ -2222,12 +2226,12 @@ def _prune_unseen(
         fresh = made >= started or (last_seen is not None and last_seen >= started)
         if not fresh and edge_id not in seen:
             doomed.append(edge_id)
-    if len(doomed) > GONE_FLOOR and len(doomed) > GONE_LIMIT * held:
+    if ra_reports.too_many_gone(len(doomed), held):
         out.held_back = len(doomed)
         out.notes.append(
             f"처음부터 다시 받았는데 이 소스가 이은 선 {held:,}줄 가운데 {len(doomed):,}줄이 "
-            "오지 않았습니다 — 절반이 넘어 끊지 않았습니다(받은 선은 반영했습니다). 상대 "
-            "토큰의 부서 · 공개 범위가 바뀌었는지 확인하세요. 정말 끊긴 것이면 화면에서 "
+            "오지 않았습니다 — 절반이 넘거나 전부라 끊지 않았습니다(받은 선은 반영했습니다). "
+            "상대 토큰의 부서 · 공개 범위가 바뀌었는지 확인하세요. 정말 끊긴 것이면 화면에서 "
             "끊거나 관계 파일을 「파일대로 맞춤」 으로 넣으세요."
         )
         return out
@@ -2498,7 +2502,7 @@ def _deprecate_missing(
         if norm in seen or row.id in seen_ids:
             present.add(row.id)
     gone = [row for object_id, row in held.items() if object_id not in present]
-    if len(gone) > GONE_FLOOR and len(gone) > GONE_LIMIT * len(held):
+    if ra_reports.too_many_gone(len(gone), len(held)):
         # **중지하지 않고 멈춘다** — 부르는 쪽이 실패로 적고 사람에게 알린다.
         return 0, len(gone)
     for row in gone:
