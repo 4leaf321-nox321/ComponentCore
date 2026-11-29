@@ -100,7 +100,10 @@ def descendant_ids(
                 SELECT r.{child_col}, 1
                   FROM object_relations r
                  WHERE r.{parent_col} = :root AND r.relation = :rel
-                UNION ALL
+                -- UNION(ALL 아님) — 부모가 여럿인 DAG(공용 부품 BOM)에서 같은 (노드, 깊이)로
+                -- 모이는 길을 한 줄로 접는다. ALL 이면 길마다 줄이 갈라져 깊이마다 곱으로
+                -- 늘었다(SP d2b0e2f).
+                UNION
                 SELECT r.{child_col}, w.depth + 1
                   FROM object_relations r
                   JOIN walk w ON r.{parent_col} = w.id
@@ -136,7 +139,7 @@ def ancestor_ids(
                 SELECT r.{parent_col}, 1
                   FROM object_relations r
                  WHERE r.{child_col} = :start AND r.relation = :rel
-                UNION ALL
+                UNION  -- 위와 같다 — 부모가 여럿이면 같은 조상에 닿는 길을 한 줄로
                 SELECT r.{parent_col}, w.depth + 1
                   FROM object_relations r
                   JOIN walk w ON r.{child_col} = w.id

@@ -223,6 +223,56 @@ for old, new in (
     assert text.count(old) == 1, old[:60]
     text = text.replace(old, new)
 
+# SP 가 `6e5a773` 뒤에 고친 것 가운데 CompCore 백엔드가 그대로 받는 것 — 그 고침의 글을 옮긴다.
+for old, new in (
+    # 조건은 모두 AND 다 — 「같은 칸 안은 OR」 은 틀린 안내였다(SP `b1cc98d`). SP 의 고침 가운데
+    # `ne` 의 자리마다의 뜻 · 제외 묶음(`edge` · `exclude`)은 CompCore 백엔드에 없어 옮기지 않는다.
+    (
+        """— 칸끼리 AND,
+      같은 칸에 여럿이면 그 안은 OR. 연산은 칸의 종류가 정한다:""",
+        """— 조건끼리는
+      모두 AND(같은 칸에 둘을 걸어도 AND — `gte` + `lte` 가 범위). 한 칸의 「A 또는 B」 는
+      `in` 의 `"A|B"`. 연산은 칸의 종류가 정한다:""",
+    ),
+    # 지표를 주면 **서버가 그 지표의 발생만** 센다(`metric=`, SP ADR 0102 §7). 전에는 내 모든 경보의
+    # 최근 `limit` 개를 받아 여기서 걸러, 다른 지표가 자주 울리면 이 지표의 발생이 0건이 됐다.
+    (
+        """    events = await _get(
+        ctx,
+        "/api/metrics/alerts/events",
+        params=[("limit", str(max(1, min(limit, 200))))],
+    )
+    if not isinstance(events, list):
+        return events
+    if slug is None:
+        return {"events": events}
+    alerts = await _get(ctx, f"/api/metrics/{slug}/alerts")
+    if not isinstance(alerts, list):
+        return alerts
+    return {
+        "alerts": alerts,
+        "events": [one for one in events if one.get("metric") == slug],
+    }""",
+        """    # 지표를 주면 **서버가 그 지표의 발생만** 센다(`metric=`). 전에는 내 모든 경보의 최근
+    # `limit` 개를 받아 여기서 걸렀다 — 다른 지표가 자주 울리면 이 지표의 발생은 그 뒤로 밀려
+    # 0건이 됐다(「안 울렸다」 로 읽힌다, SP ADR 0102 §7 — CompCore 가 옮김).
+    asked: list[tuple[str, Any]] = [("limit", str(max(1, min(limit, 200))))]
+    if slug is not None:
+        asked.append(("metric", slug))
+    events = await _get(ctx, "/api/metrics/alerts/events", params=asked)
+    if not isinstance(events, list):
+        return events
+    if slug is None:
+        return {"events": events}
+    alerts = await _get(ctx, f"/api/metrics/{slug}/alerts")
+    if not isinstance(alerts, list):
+        return alerts
+    return {"alerts": alerts, "events": events}""",
+    ),
+):
+    assert text.count(old) == 1, old[:60]
+    text = text.replace(old, new)
+
 # 두 울타리(`guards.py`) — SP 는 `6e5a773` 뒤에 더했다(경로 지키기 SP ADR 0102 §5 `bb5bc71`,
 # 위험 도구는 시스템 관리자만 SP ADR 0030 `b5e7c9b`). 모든 요청이 지나는 클라이언트를 바꾸고,
 # 주소에 넣는 식은 모두 마디 하나로 인용한다. 관리자 확인은 붙는 자리(`server._GuardedMCP`)가 한다.
@@ -269,6 +319,9 @@ HEADER = '''"""CompCore MCP 의 **기준정보(온톨로지) 도구** — Standa
   지나는 클라이언트가 보내기 전에 경로를 본다(`GuardedClient`). 위험 도구는 MCP 로는 시스템
   관리자만 — 붙는 자리(`server._GuardedMCP`)가 감싼다. SP 는 `6e5a773` 뒤에 같은 것을 더했다
   (SP ADR 0102 §5 · ADR 0030).
+- **SP 의 그 뒤 고침 둘** — `metric_alerts` 는 서버가 지표로 거른다(`metric=`, SP ADR 0102
+  §7), `objects_list` 의 조건은 모두 AND 라고 바로 적는다(SP `b1cc98d` — `ne` 의 자리마다의
+  뜻 · 제외 묶음은 CompCore 백엔드에 없어 옮기지 않았다).
 
 이 파일은 `port_from_sp.py` 가 SP 의 파일에서 다시 만든다 — 손으로 고치지 말고 그 스크립트를
 고친다. CompCore 에만 있는 것(부품 · 지그의 「기준정보」 칸)은 `ontology_links.py`
@@ -423,6 +476,18 @@ for old, new in (
     ("get_guide", "ontology_guide"),
 ):
     guide = re.sub(rf"\b{old}\b", new, guide)
+# 조건은 모두 AND — 「같은 칸 안은 OR」 은 틀린 안내였다(SP `b1cc98d`, 도구 설명과 같은 고침). 판을
+# 올린다 — `ontology_guide` 가 판을 싣고, 읽은 AI 는 판으로 새것인지 안다.
+for old, new in (
+    (
+        "- `conditions` 는 화면의 조건 줄과 같다 — **칸끼리 AND, 같은 칸 안은 OR**:",
+        "- `conditions` 는 화면의 조건 줄과 같다 — **조건끼리는 모두 AND**(같은 칸에 둘을 걸어도 AND —\n"
+        "  `gte 10` + `lte 20` 이 범위다). 한 칸의 「A 또는 B」 는 `in` 의 값 `A|B` 로 쓴다:",
+    ),
+    ("GUIDE_VERSION: 2026-10-10b", "GUIDE_VERSION: 2026-11-29a"),
+):
+    assert guide.count(old) == 1, old[:60]
+    guide = guide.replace(old, new)
 guide = re.sub(r"`search\(", "`object_search(", guide)
 guide = guide.replace("`search`", "`object_search`")
 OUT_GUIDE.write_text(guide.rstrip() + "\n", encoding="utf-8")
@@ -518,6 +583,12 @@ tests = tests.replace(
         asyncio.run(server.ontology_schema(_ctx(None)))
     assert "authorization" not in seen[0].headers""",
 )
+# 경보는 서버가 지표로 거른다(`metric=`) — 위의 `metric_alerts` 고침과 짝. SP 지금 판의 같은
+# 시험이다(SP ADR 0102 §7).
+_old_alerts = 'def test_경보는_내_발생을_읽고_지표를_주면_그_지표만() -> None:\n    """만들기는 화면에서 — 이 도구는 읽기만 한다. 지표를 주면 그 지표의 경보와 발생만."""\n    events = [{"metric": "m1", "title": "a"}, {"metric": "m2", "title": "b"}]\n\n    def respond(request: httpx.Request) -> httpx.Response:\n        if request.url.path == "/api/metrics/alerts/events":\n            return httpx.Response(200, json=events)\n        return httpx.Response(200, json=[{"id": "x", "name": "경보"}])\n\n    seen = _serve(respond)\n    got = asyncio.run(server.metric_alerts(_ctx("Bearer t"), limit=999))\n    assert got == {"events": events}\n    assert seen[0].url.params["limit"] == "200" and seen[0].method == "GET"\n    seen = _serve(respond)\n    one = asyncio.run(server.metric_alerts(_ctx("Bearer t"), "m1"))\n    assert one == {"alerts": [{"id": "x", "name": "경보"}], "events": [events[0]]}\n    assert [request.url.path for request in seen] == [\n        "/api/metrics/alerts/events",\n        "/api/metrics/m1/alerts",\n    ]'
+_new_alerts = 'def test_경보는_내_발생을_읽고_지표를_주면_그_지표만() -> None:\n    """만들기는 화면에서 — 이 도구는 읽기만 한다. 지표를 주면 그 지표의 경보와 발생만.\n\n    **지표로 거르는 것은 서버다**(`metric=`). 전에는 내 모든 경보의 최근 `limit` 개를 받아\n    여기서 걸러, 다른 지표가 자주 울리면 이 지표의 발생이 밀려나 0건이 됐다 — 아래 가짜\n    백엔드는 서버처럼 「거른 뒤 `limit` 개」 를 준다."""\n    # 새것부터: m2 가 셋 울린 뒤에 m1 이 하나 — 거르기 전 최근 2개에는 m1 이 없다.\n    events = [\n        {"metric": "m2", "title": "b1"},\n        {"metric": "m2", "title": "b2"},\n        {"metric": "m2", "title": "b3"},\n        {"metric": "m1", "title": "a"},\n    ]\n\n    def respond(request: httpx.Request) -> httpx.Response:\n        if request.url.path == "/api/metrics/alerts/events":\n            metric = request.url.params.get("metric")\n            mine = [one for one in events if metric is None or one["metric"] == metric]\n            return httpx.Response(200, json=mine[: int(request.url.params["limit"])])\n        return httpx.Response(200, json=[{"id": "x", "name": "경보"}])\n\n    seen = _serve(respond)\n    got = asyncio.run(server.metric_alerts(_ctx("Bearer t"), limit=999))\n    assert got == {"events": events}\n    assert seen[0].url.params["limit"] == "200" and seen[0].method == "GET"\n    assert "metric" not in seen[0].url.params\n    seen = _serve(respond)\n    one = asyncio.run(server.metric_alerts(_ctx("Bearer t"), "m1", limit=2))\n    assert one == {"alerts": [{"id": "x", "name": "경보"}], "events": [events[3]]}\n    assert [request.url.path for request in seen] == [\n        "/api/metrics/alerts/events",\n        "/api/metrics/m1/alerts",\n    ]\n    assert seen[0].url.params["metric"] == "m1"'
+assert tests.count(_old_alerts) == 1, "경보 시험이 바뀌었다"
+tests = tests.replace(_old_alerts, _new_alerts)
 if "\nimport pytest\n" not in tests:
     tests = tests.replace("import httpx\n", "import httpx\nimport pytest\n", 1)
 for old, new in TOOL_RENAMES.items():

@@ -6,7 +6,7 @@ StandardPlatform `6e5a773` 의 `mcp_server/guide/GUIDE.md` 에서 `port_from_sp.
 키트(SP 의 것)는 쓰지 않는다.
 
 주제 구분자: `<!--@ 주제이름 -->`. 순서는 상관없다. -->
-GUIDE_VERSION: 2026-10-10b
+GUIDE_VERSION: 2026-11-29a
 
 <!--@ overview -->
 ## 무엇을 하려는가 → 어떤 도구
@@ -389,7 +389,8 @@ objects_summary("equip", group_by="type")        # 어느 타입이 몇 건
 `objects_list(type_slug, q=, properties=, conditions=, status=, limit=, offset=)`:
 
 - `q` 는 이름·식별자·검색 속성. `properties={"grade": "A"}` 는 「같음」 의 짧은 꼴.
-- `conditions` 는 화면의 조건 줄과 같다 — **칸끼리 AND, 같은 칸 안은 OR**:
+- `conditions` 는 화면의 조건 줄과 같다 — **조건끼리는 모두 AND**(같은 칸에 둘을 걸어도 AND —
+  `gte 10` + `lte 20` 이 범위다). 한 칸의 「A 또는 B」 는 `in` 의 값 `A|B` 로 쓴다:
   ```json
   [{"field": "power", "op": "gte", "value": "10"},
    {"field": "license", "op": "in", "value": "상용|오픈소스"},

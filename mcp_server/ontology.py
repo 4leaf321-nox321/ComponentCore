@@ -18,6 +18,9 @@
   지나는 클라이언트가 보내기 전에 경로를 본다(`GuardedClient`). 위험 도구는 MCP 로는 시스템
   관리자만 — 붙는 자리(`server._GuardedMCP`)가 감싼다. SP 는 `6e5a773` 뒤에 같은 것을 더했다
   (SP ADR 0102 §5 · ADR 0030).
+- **SP 의 그 뒤 고침 둘** — `metric_alerts` 는 서버가 지표로 거른다(`metric=`, SP ADR 0102
+  §7), `objects_list` 의 조건은 모두 AND 라고 바로 적는다(SP `b1cc98d` — `ne` 의 자리마다의
+  뜻 · 제외 묶음은 CompCore 백엔드에 없어 옮기지 않았다).
 
 이 파일은 `port_from_sp.py` 가 SP 의 파일에서 다시 만든다 — 손으로 고치지 말고 그 스크립트를
 고친다. CompCore 에만 있는 것(부품 · 지그의 「기준정보」 칸)은 `ontology_links.py`
@@ -864,8 +867,9 @@ async def objects_list(
 
     - `q`: 이름·식별자·검색 속성.
     - `properties`: `{"grade": "A"}` 처럼 속성 키로 「같음」 거르기(짧은 꼴).
-    - `conditions`: `[{"field": "power", "op": "gte", "value": "10"}, ...]` — 칸끼리 AND,
-      같은 칸에 여럿이면 그 안은 OR. 연산은 칸의 종류가 정한다:
+    - `conditions`: `[{"field": "power", "op": "gte", "value": "10"}, ...]` — 조건끼리는
+      모두 AND(같은 칸에 둘을 걸어도 AND — `gte` + `lte` 가 범위). 한 칸의 「A 또는 B」 는
+      `in` 의 `"A|B"`. 연산은 칸의 종류가 정한다:
       숫자·날짜 `eq ne gt gte lt lte in` · 글자 `eq ne contains starts in` ·
       선택·참조 `eq ne in` · 참/거짓 `eq` · 모두 `empty notempty`.
       `in` 의 값은 `|` 로 잇는다(`"A|B"`). `field` 는 속성 키 또는 `label`·`key`·`status`.
@@ -2590,11 +2594,13 @@ async def metric_alerts(ctx: Context, slug: str | None = None, limit: int = 20) 
     **옮길 때 규칙.** 발생은 「그때 처음 본 결론」 이지 원인이 아니다 — 관리도 신호는 조사할
     곳, 순차 검정 「나쁨」 은 정한 배수 쪽이라는 판정, 변화점의 「잠정」 은 잠정이다. 지금도
     그런지는 `metric_analyze` 로 본다."""
-    events = await _get(
-        ctx,
-        "/api/metrics/alerts/events",
-        params=[("limit", str(max(1, min(limit, 200))))],
-    )
+    # 지표를 주면 **서버가 그 지표의 발생만** 센다(`metric=`). 전에는 내 모든 경보의 최근
+    # `limit` 개를 받아 여기서 걸렀다 — 다른 지표가 자주 울리면 이 지표의 발생은 그 뒤로 밀려
+    # 0건이 됐다(「안 울렸다」 로 읽힌다, SP ADR 0102 §7 — CompCore 가 옮김).
+    asked: list[tuple[str, Any]] = [("limit", str(max(1, min(limit, 200))))]
+    if slug is not None:
+        asked.append(("metric", slug))
+    events = await _get(ctx, "/api/metrics/alerts/events", params=asked)
     if not isinstance(events, list):
         return events
     if slug is None:
@@ -2602,10 +2608,7 @@ async def metric_alerts(ctx: Context, slug: str | None = None, limit: int = 20) 
     alerts = await _get(ctx, f"/api/metrics/{_seg(slug)}/alerts")
     if not isinstance(alerts, list):
         return alerts
-    return {
-        "alerts": alerts,
-        "events": [one for one in events if one.get("metric") == slug],
-    }
+    return {"alerts": alerts, "events": events}
 
 
 @tool()
