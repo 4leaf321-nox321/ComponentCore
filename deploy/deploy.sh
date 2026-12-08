@@ -419,7 +419,7 @@ in_container() {
         --bind "$FILESTORE_HOST_DIR:/data/filestore" \
         --bind "$LOG_HOST_DIR:/data/logs" \
         ${backup_bind[@]+"${backup_bind[@]}"} \
-        "$INSTALL_DIR/app.sif" "$@"
+        "${SIF:-$INSTALL_DIR/app.sif}" "$@"
 }
 
 run_migrations() {
@@ -434,6 +434,186 @@ run_notices() {
     info "업데이트 안내 → 공지 초안"
     in_container sh -c 'cd /opt/app/backend && /opt/app/venv/bin/python scripts/import_notices.py' \
         || warn "업데이트 안내를 공지로 넣지 못했습니다 — 서비스는 계속합니다. 나중에 다시 배포하면 다시 시도합니다."
+}
+
+# ───────────────────────── update 의 안전장치 ─────────────────────────
+# SP 의 deploy.sh 에서 들였다(SP 2026-11-08 · 11-28 점검, CompCore 2026-12-08). update 는 서비스를
+# 내린 뒤 SIF 를 갈고 마이그레이션한다. 예전에는 그 사이에서 실패하면 **서비스가 내려간 채** 멈췄고,
+# 다시 켠 뒤에도 `health_check || true` 라 기동하다 죽는 판도 「[OK] 갱신 완료」 를 찍었다. 그래서
+#   1) 내리기 **전에** — 지금 깔린 판을 읽어 판이 내려가면 멈추고(ALLOW_DOWNGRADE=1 이면 통과), 새 SIF 를
+#      옆(app.sif.new)에 놓고, 그 이미지가 지금 DB 의 리비전을 아는지 본다. 여기서 실패하면 서비스는
+#      그대로 돈다.
+#   2) 내린 **뒤에** 실패하면 — 직전 SIF 로 되돌리고 다시 켠다(`update_rollback`). 마이그레이션은 한
+#      트랜잭션이라 실패했으면 DB 는 그대로다.
+#   3) 내리기 **전에** — 이 설치의 타이머(동기화 · 지표 · 백업 · 청소)를 멈추고, 마이그레이션이 있으면 도는
+#      것이 끝나기를 기다린다(`update_pause_timers` · `update_wait_jobs`). 03:00 백업의 pg_dump 가 표마다
+#      AccessShareLock 을 쥔 채 돌면 마이그레이션의 ALTER TABLE 이 그 뒤에서 서비스를 내린 채 기다린다.
+#      마이그레이션도 잠금을 60초까지만 기다린다(`migrations/env.py` 의 lock_timeout) — 넘으면 실패해 2) 로.
+#      멈춘 타이머는 **끝나는 모든 길에서** 되살린다(`update_on_exit` — 성공 · 실패 · Ctrl-C · SIGTERM · ssh 끊김).
+#   4) 다시 켠 뒤 **준비됨(/api/health/ready)이 설 때까지** 되돌리기를 쥔다.
+UPDATE_DOWN=0          # 서비스를 내렸고 아직 준비됨을 못 봤다
+UPDATE_FROM=""         # 지금 깔린 판(update_preflight 가 읽는다)
+UPDATE_PREV_MOVED=0    # 직전 SIF 를 app.sif.prev 로 옮겼다
+UPDATE_MIGRATIONS=""   # 이번 갱신에 마이그레이션이 있나(0 · 1) — 모르면 빈 값
+UPDATE_MIGRATED=0      # 마이그레이션을 적용했다(되돌려도 DB 는 새 구조)
+UPDATE_PAUSED_TIMERS=()  # update 가 멈춘 타이머(다시 켤 것)
+
+# 지금 깔린 판 — 깔린 SIF 가 들고 있는 BUILD_INFO(`/api/health` 의 version 과 같다). 앱이 꺼져 있어도 읽는다.
+installed_version() {
+    [[ -f "$INSTALL_DIR/app.sif" ]] || return 0
+    as_op apptainer exec "$INSTALL_DIR/app.sif" sed -n 's|^version=||p' /opt/app/BUILD_INFO.txt \
+        2>/dev/null | tail -n1 || true
+}
+
+# 판이 내려가나 — $1 지금 판, $2 번들 판(`sort -V`). 같으면 다시 까는 것이고, 모르면 막지 않는다.
+is_downgrade() {
+    [[ -n "$1" && -n "$2" && "$1" != "$2" ]] || return 1
+    [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" == "$1" ]]
+}
+
+update_preflight() {
+    UPDATE_FROM="$(installed_version)"
+    if is_downgrade "$UPDATE_FROM" "$VERSION"; then
+        [[ "${ALLOW_DOWNGRADE:-0}" == "1" ]] || err "판이 내려갑니다: 지금 $UPDATE_FROM → 이 번들 $VERSION — 옛 번들 폴더에서 친 것 아닌가요? 서비스는 그대로 돌고 있습니다. 정말 내리려면: sudo ALLOW_DOWNGRADE=1 APP_SLUG=$APP_SLUG ./deploy.sh update (DB 는 내려가지 않는다 — 그사이 DB 구조가 바뀌었으면 아래 확인에서 멈춘다)"
+        warn "판을 내립니다: $UPDATE_FROM → $VERSION (ALLOW_DOWNGRADE=1)"
+    fi
+    [[ -f "$HERE/app.sif" ]] || err "app.sif 가 $HERE 에 없습니다 (릴리스 번들에서 실행하세요)"
+    info "새 SIF 를 옆에 놓기 → $INSTALL_DIR/app.sif.new (서비스는 돌고 있다)"
+    install -o "$OPERATOR" -g "$OPERATOR" -m 644 "$HERE/app.sif" "$INSTALL_DIR/app.sif.new"
+    info "새 판($VERSION)이 지금 DB 를 아는지 확인"
+    local said current head
+    if ! said="$(SIF="$INSTALL_DIR/app.sif.new" in_container sh -c \
+        'cd /opt/app/backend && /opt/app/venv/bin/python -m alembic current' 2>&1)"; then
+        rm -f "$INSTALL_DIR/app.sif.new"
+        err "이 번들($VERSION)로는 지금 DB 를 열 수 없습니다 — 서비스는 그대로 돌고 있습니다. DB 가 이 번들보다 앞선 판으로 올라가 있으면 그 판의 번들 폴더에서 치세요. 마지막 줄: $(printf '%s\n' "$said" | tail -n1)"
+    fi
+    # **이번 갱신에 마이그레이션이 있나** — 지금 DB 의 판과 새 이미지의 머리를 견준다(서버는 판을 건너뛰어
+    # 온다). 없으면 도는 주기 일을 기다리지 않는다(잠그는 문장이 없다). 모르면 있는 것으로 본다.
+    current="$(printf '%s\n' "$said" | grep -oE '^[0-9]{4}_[A-Za-z0-9_]+' | tail -n1 || true)"
+    head="$(SIF="$INSTALL_DIR/app.sif.new" in_container sh -c \
+        'cd /opt/app/backend && /opt/app/venv/bin/python -m alembic heads' 2>/dev/null \
+        | grep -oE '^[0-9]{4}_[A-Za-z0-9_]+' | tail -n1 || true)"
+    if [[ -n "$current" && "$current" == "$head" ]]; then
+        UPDATE_MIGRATIONS=0
+        info "DB 마이그레이션: 없음 — 이번 갱신은 DB 구조를 안 바꿉니다(지금 $current)"
+    elif [[ -n "$current" && -n "$head" ]]; then
+        UPDATE_MIGRATIONS=1
+        info "DB 마이그레이션: 있음 — 지금 $current → $head. 다시 켜기 전에 적용합니다. 그 뒤 앞 판 이미지로 되돌려도 DB 는 새 구조 그대로입니다"
+    else
+        warn "이번 갱신의 마이그레이션을 세지 못했습니다 — 있는 것으로 보고 갑니다"
+    fi
+}
+
+# 이 설치의 주기 일 — 타이머로 도는 oneshot 서비스(이름 = <이름>.service · <이름>.timer).
+update_timer_names() {
+    printf '%s\n' "$SYNC_SERVICE_NAME" "$METRICS_SERVICE_NAME" "$BACKUP_SERVICE_NAME" \
+        "$CLEANUP_SERVICE_NAME"
+}
+
+# 켜져 있는 타이머를 멈추고 기억한다 — 다시 켠 뒤(되돌린 뒤에도) `update_resume_timers` 가 되살린다.
+update_pause_timers() {
+    local one
+    UPDATE_PAUSED_TIMERS=()
+    while read -r one; do
+        [[ -n "$one" ]] || continue
+        [[ "$(systemctl is-active "$one.timer" 2>/dev/null || true)" == "active" ]] || continue
+        systemctl stop "$one.timer" && UPDATE_PAUSED_TIMERS+=("$one")
+    done < <(update_timer_names)
+    if (( ${#UPDATE_PAUSED_TIMERS[@]} )); then
+        info "타이머를 잠시 멈춤(다시 켠 뒤 되살린다): ${UPDATE_PAUSED_TIMERS[*]}"
+    fi
+    return 0
+}
+
+# 멈춘 타이머를 되살린다 — **그사이 끈(disable) 것은 켜지 않는다**(setup_* 가 설정을 따라 끈 것이다).
+update_resume_timers() {
+    local one
+    for one in ${UPDATE_PAUSED_TIMERS[@]+"${UPDATE_PAUSED_TIMERS[@]}"}; do
+        [[ "$(systemctl is-enabled "$one.timer" 2>/dev/null || true)" == "enabled" ]] || continue
+        systemctl start "$one.timer" 2>/dev/null \
+            || warn "$one.timer 를 다시 켜지 못했습니다 — sudo systemctl start $one.timer"
+    done
+    UPDATE_PAUSED_TIMERS=()
+    return 0
+}
+
+# 주기 일이 **지금 돌고 있으면** 끝나기를 기다린다(UPDATE_WAIT_SECONDS, 기본 300초) — 마이그레이션이 없으면
+# 안 기다린다(잠그는 문장이 없다). 끝나지 않으면 타이머를 되살리고 **내리기 전에** 멈춘다(서비스는 그대로).
+update_wait_jobs() {
+    [[ "$UPDATE_MIGRATIONS" == "0" ]] && return 0
+    local limit="${UPDATE_WAIT_SECONDS:-300}" waited=0 one state busy=()
+    while :; do
+        busy=()
+        while read -r one; do
+            [[ -n "$one" ]] || continue
+            state="$(systemctl is-active "$one.service" 2>/dev/null || true)"
+            [[ "$state" == "active" || "$state" == "activating" || "$state" == "reloading" ]] && busy+=("$one")
+        done < <(update_timer_names)
+        (( ${#busy[@]} )) || return 0
+        if (( waited >= limit )); then
+            update_resume_timers
+            rm -f "$INSTALL_DIR/app.sif.new"
+            err "지금 ${busy[*]} 이(가) 돌고 있습니다(${limit}초 기다림) — DB 를 쥔 채로는 마이그레이션이 잠금을 기다리다 멈춥니다. 서비스는 그대로 돌고 있습니다. 끝난 뒤 다시 치거나, 멈춘 뒤 치세요: sudo systemctl stop ${busy[*]/%/.service}  (더 기다리려면 sudo UPDATE_WAIT_SECONDS=<초> ./deploy.sh update)"
+        fi
+        (( waited == 0 )) && info "도는 일이 끝나기를 기다립니다(최대 ${limit}초): ${busy[*]}"
+        sleep 5
+        waited=$((waited + 5))
+    done
+}
+
+# 직전 SIF 를 남기고 새 SIF 로 간다. **같은 판을 다시 까는 것이면 app.sif.prev 를 덮지 않는다** —
+# 연달아 두 번 쳐도 그 앞 판으로 되돌릴 자리가 남는다.
+swap_sif() {
+    if [[ -f "$INSTALL_DIR/app.sif" && ( -z "$UPDATE_FROM" || "$UPDATE_FROM" != "$VERSION" ) ]]; then
+        info "직전 SIF 보관 → app.sif.prev"
+        mv -f "$INSTALL_DIR/app.sif" "$INSTALL_DIR/app.sif.prev"
+        UPDATE_PREV_MOVED=1
+    fi
+    mv -f "$INSTALL_DIR/app.sif.new" "$INSTALL_DIR/app.sif"
+}
+
+# 서비스를 내린 뒤 실패하면(EXIT 덫) — 직전 SIF 로 되돌리고 다시 켠다. 성공한 뒤에는 아무것도 안 한다.
+update_rollback() {
+    local code="${1:-$?}"  # update_on_exit 가 넘긴다 — 덫으로 바로 불리면 $?
+    [[ $UPDATE_DOWN -eq 1 && $code -ne 0 ]] || return 0
+    UPDATE_DOWN=0
+    warn "갱신이 서비스를 내린 뒤 실패했습니다 — 직전 판${UPDATE_FROM:+($UPDATE_FROM)}으로 되돌리고 다시 켭니다"
+    if [[ $UPDATE_PREV_MOVED -eq 1 && -f "$INSTALL_DIR/app.sif.prev" ]]; then
+        mv -f "$INSTALL_DIR/app.sif.prev" "$INSTALL_DIR/app.sif"
+    fi
+    rm -f "$INSTALL_DIR/app.sif.new"
+    systemctl stop "$SERVICE_NAME" 2>/dev/null || true  # 새 판이 떠 있었으면(준비됨을 못 봤다) 내린다
+    systemctl start "$SERVICE_NAME" || warn "$SERVICE_NAME 을 다시 켜지 못했습니다 — journalctl -u $SERVICE_NAME -n 50"
+    # 꺼 둔 워커(대기 서버)는 켜지 않는다.
+    [[ "${WORKER_ENABLED:-1}" == "1" ]] && { systemctl start "$WORKER_SERVICE_NAME" 2>/dev/null || true; }
+    update_resume_timers
+    health_check >/dev/null || warn "되돌린 판도 아직 준비되지 않았습니다 — sudo ./deploy.sh status · journalctl -u $SERVICE_NAME -n 50"
+    if (( UPDATE_MIGRATED )); then
+        warn "되돌렸습니다. **마이그레이션은 적용된 채입니다** — 옛 판이 새 DB 구조 위에서 돕니다(칸 · 표를 더한 것은 대개 괜찮다). 위의 오류를 고친 뒤 다시 update 하세요."
+    else
+        warn "되돌렸습니다. 마이그레이션은 한 트랜잭션이라 실패했으면 DB 는 그대로입니다 — 위의 오류를 고친 뒤 다시 update 하세요. 「lock timeout」 으로 멈췄으면 다른 접속(백업의 pg_dump · 긴 작업 · 이중화의 상대 서버)이 표를 쥐고 있던 것입니다 — 그것이 끝난 뒤 다시 치세요."
+    fi
+    exit "$code"
+}
+
+# update 가 끝나는 **모든 길**(성공 · 실패 · Ctrl-C · SIGTERM · ssh 끊김)에서 — 서비스를 내린 뒤 실패했으면
+# 되돌리고(update_rollback), 어느 길이든 멈춘 타이머를 되살린다. 덫 안에서는 멈추지 않는다(set +e) — ssh 가
+# 끊겨 글을 못 찍어도 되살리기는 끝까지 간다.
+update_on_exit() {
+    local code=$?
+    set +e
+    trap - INT TERM HUP
+    update_rollback "$code"
+    update_resume_timers
+    exit "$code"
+}
+
+# 덫을 건다 — 타이머를 멈추기 **전에.** 신호는 exit 로 바꿔 EXIT 덫이 돌게 한다(130 · 143 · 129).
+update_arm_exit() {
+    trap update_on_exit EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
 }
 
 run_seed() {
@@ -687,12 +867,27 @@ health_check() {
     # 기동 직후에는 아직 안 뜬다 — **넉넉히 기다린다**(기본 60초). 첫 기동은 워커마다 CAD
     # 엔진(OCP)을 불러와 10초를 넘기곤 해서, 10초만 기다리던 때는 멀쩡한데도 「응답하지
     # 않습니다」 가 찍혔다(v0.3.0 설치에서 실측). `status` 는 짧게 묻는다(인자 3).
-    local url="http://127.0.0.1:$APP_PORT/api/health" tries="${1:-60}"
+    # **준비됨(/api/health/ready)을 본다**(SP ADR 0077) — 살아 있음(/api/health)은 DB 가 끊겼거나
+    # 마이그레이션이 덜 올라가도 200 이라, 여기가 「응답함」 이라 말하고 사람은 화면의 500 으로
+    # 먼저 알았다. 503 이면 본문(무엇이 아닌지)을 보인다. 준비됨이 없는 옛 판(되돌린 SIF — 404)이면
+    # 살아 있음으로 본다.
+    local base="http://127.0.0.1:$APP_PORT/api/health" got code body last="" tries="${1:-60}"
     for _ in $(seq 1 "$tries"); do
-        if curl -fsS --max-time 2 "$url" 2>/dev/null; then echo; return 0; fi
+        got="$(curl -sS --max-time 4 -w $'\n%{http_code}' "$base/ready" 2>/dev/null)" || got=""
+        code="${got##*$'\n'}"
+        body="${got%$'\n'*}"
+        case "$code" in
+            200) echo "$body"; return 0 ;;
+            404) if curl -fsS --max-time 2 "$base" 2>/dev/null; then echo; return 0; fi ;;
+            503) last="$body" ;;
+        esac
         sleep 1
     done
-    warn "$url 이 ${tries}초 동안 응답하지 않습니다 — journalctl -u $SERVICE_NAME -n 50"
+    if [[ -n "$last" ]]; then
+        warn "앱은 응답하지만 준비되지 않았습니다(503): $last"
+    else
+        warn "$base/ready 가 ${tries}초 동안 응답하지 않습니다 — journalctl -u $SERVICE_NAME -n 50"
+    fi
     return 1
 }
 
@@ -853,26 +1048,40 @@ cmd_update() {
     ensure_dirs
     sync_env_identity
     sync_env_paths
+    # **내리기 전에** — 판이 내려가지 않나 · 새 SIF 를 옆에 놓고 · 그 이미지가 지금 DB 를 아나. 여기서
+    # 멈추면 서비스는 그대로 돈다(위의 「update 의 안전장치」).
+    update_preflight
+    # 여기부터 끝나는 모든 길에서 멈춘 타이머를 되살리고, 서비스를 내린 뒤면 되돌린다(update_on_exit).
+    update_arm_exit
+    # **내리기 전에** — 타이머를 멈추고 도는 주기 일(백업의 pg_dump 등)이 끝나기를 기다린다.
+    update_pause_timers
+    update_wait_jobs
 
+    # 여기부터 준비됨을 볼 때까지 실패하면(끊겨도) 직전 SIF 로 되돌리고 다시 켠다 — **내리기 전에** 세운다.
+    UPDATE_DOWN=1
     info "$SERVICE_NAME 중지"
     systemctl stop "$SERVICE_NAME" || true
     # 워커도 함께 — 옛 코드가 새 마이그레이션 위에서 작업을 집으면 안 된다. 하던 작업은
     # 끝까지 기다린다(TimeoutStopSec). 못 끝낸 것은 다른 워커가 되살린다.
     systemctl stop "$WORKER_SERVICE_NAME" 2>/dev/null || true
 
-    if [[ -f "$INSTALL_DIR/app.sif" ]]; then
-        # **직전 이미지를 남긴다.** 롤백은 이 파일을 되돌리는 것뿐이다.
-        info "직전 SIF 보관 → app.sif.prev"
-        mv "$INSTALL_DIR/app.sif" "$INSTALL_DIR/app.sif.prev"
-    fi
-    place_sif
+    # **직전 이미지를 남긴다.** 롤백은 이 파일을 되돌리는 것뿐이다. 새 SIF 는 이미 옆에 있어 옮기기만
+    # 한다 — 서비스가 내려가 있는 동안 몇 GB 를 복사하지 않는다.
+    swap_sif
     run_migrations
+    UPDATE_MIGRATED=1
     run_notices
     # 템플릿(경로·하드닝)이 바뀌었을 수 있으므로 다시 렌더한다.
     render_service_unit
 
     systemctl start "$SERVICE_NAME"
-    health_check || true
+    # **준비됨이 설 때까지 되돌리기를 쥔다** — 기동하다 죽거나 503 이면 직전 판으로 되돌리고 0 이 아닌
+    # 값으로 끝난다. 기다리는 시간은 UPDATE_READY_SECONDS(기본 120 — 첫 기동은 CAD 엔진을 불러와 느리다).
+    info "준비됨(/api/health/ready)을 기다립니다 — 최대 약 ${UPDATE_READY_SECONDS:-120}초"
+    health_check "${UPDATE_READY_SECONDS:-120}" \
+        || err "새 판($VERSION)이 준비되지 않았습니다 — 직전 판으로 되돌립니다. 원인: journalctl -u $SERVICE_NAME -n 80"
+    # 되돌리기는 여기까지 — 덫은 끝까지 둔다(뒤의 setup_* 가 실패해도 · 끊겨도 타이머는 되살린다).
+    UPDATE_DOWN=0
 
     setup_worker
     # MCP 도 함께 갱신(소스 교체 + 유닛 재렌더 + 재기동). 비치명적.
@@ -881,6 +1090,8 @@ cmd_update() {
     setup_metrics_timer || warn "지표 타이머 건너뜀(비치명적)"
     setup_backup_timer || warn "백업 타이머 건너뜀(비치명적)"
     setup_cleanup_timer || warn "청소 타이머 건너뜀(비치명적)"
+    # 위의 setup_* 가 다시 건 것 말고도 — update 가 멈춘 타이머를 되살린다(끈 것은 그대로).
+    update_resume_timers
     setup_lb
     check_doe_dir
 

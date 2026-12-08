@@ -22,7 +22,7 @@ USER_ID_SCOPE_KEY = "app_user_id"
 _RECORDED_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
 
 #: 남기지 않을 경로. **폴링 경로를 만들면 여기에 더한다** — 안 더하면 표가 그 한 줄로 찬다.
-_SKIP = ("/api/health",)
+_SKIP = ("/api/health", "/api/health/ready")
 
 
 def _action(path: str) -> str:

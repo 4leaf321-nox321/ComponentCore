@@ -13,10 +13,10 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import api_docs, handlers, version
+from app import api_docs, handlers, readiness, version
 from app.config import Settings, get_settings
 from app.database import SessionLocal, engine
 from app.logging_setup import setup_logging
@@ -99,6 +99,28 @@ def _api_router(settings: Settings) -> APIRouter:
             # 「화면에서 열기」 링크를 붙일 때 읽는다. 비면 링크를 붙이지 않는다.
             "public_url": settings.app_public_url.rstrip("/"),
         }
+
+    @router.get(
+        "/health/ready",
+        tags=["system"],
+        responses={
+            200: {"description": "준비됨 — DB 에 닿고 마이그레이션이 코드와 맞다"},
+            503: {"description": "준비 안 됨 — `checks` 의 `ok: false` 가 까닭"},
+        },
+    )
+    def health_ready() -> JSONResponse:
+        # **준비됨**(SP ADR 0077) — 위의 살아 있음은 DB 가 끊겨도 200 이다. 배포 스크립트
+        # (`deploy.sh update`)는 이것을 본다 — 기동하다 죽거나 503 인 판을 「갱신 완료」 라
+        # 하지 않고 직전 판으로 되돌린다. 아니면 503 과 같은 모양의 본문(무엇이 아닌지).
+        ready, checks = readiness.check(engine)
+        return JSONResponse(
+            status_code=200 if ready else 503,
+            content={
+                "status": "ready" if ready else "not_ready",
+                "version": version.current(),
+                "checks": [vars(one) for one in checks],
+            },
+        )
 
     # 모듈 라우터는 **여기서만** 모은다.
     router.include_router(auth_routes.router)
