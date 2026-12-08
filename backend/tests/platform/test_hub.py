@@ -11,7 +11,10 @@ import uuid
 from typing import Any
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
 
+from app.modules.ontology.models import ObjectType
 from tests.platform.conftest import Signed, bundle_export, bundle_import, finish_job
 
 
@@ -622,3 +625,60 @@ def test_다시_만든_것과_겹치는_무덤은_안_보낸다(client: TestClie
     # 다시 이은 선의 무덤은 빠졌다.
     assert not [one for one in graves["relations"] if one["src"] == "M-2"], graves
     assert body["counts"]["tombstones"] == 0, body["counts"]
+
+
+#: 바인드 한도(65,535)의 반을 넘는 수 — 관계 질의가 객체 id 를 두 번 넣던 때 실패하던 크기.
+MANY = 33_000
+
+
+def test_객체가_3만_3천_개를_넘어도_내보낸다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """**객체 32,768개부터 묶음 내보내기가 통째로 실패했다**(SP 0.4.74 `59eb481`).
+
+    관계를 찾는 질의가 실을 객체의 id 를 출발 · 도착에 한 번씩 넣어 바인드 변수가 객체 수의
+    두 배였다 — 큰 허브는 쌍둥이에 아무것도 못 내려 줬다. 끊긴 선의 무덤도 끝점을 펼쳐
+    물었다 — 무덤은 쌓이기만 하므로 언젠가 같은 벽에 닿는다. 그래서 둘 다 한도를 넘게 넣는다.
+    """
+    tag = uuid.uuid4().hex[:6]
+    hub = _hub(client, admin, tag)
+    model = db.scalars(select(ObjectType).where(ObjectType.slug == hub["model"])).one()
+    # 화면으로 3만 개를 만들면 시험이 몇 분이다 — 표에 바로 넣는다(내보내기는 표만 읽는다).
+    db.execute(
+        text("""
+            INSERT INTO objects (id, type_id, key, label)
+            SELECT gen_random_uuid(), :type_id, 'X-' || n, '대량 ' || n
+              FROM generate_series(1, :n) AS n
+        """),
+        {"type_id": model.id, "n": MANY},
+    )
+    # 끝이 이미 없는 무덤 — 끝점 66,000개. 내보낼 때는 식별자를 못 만들어 빠진다.
+    db.execute(
+        text("""
+            INSERT INTO object_relation_tombstones (id, src_object_id, dst_object_id, relation)
+            SELECT gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), :relation
+              FROM generate_series(1, :n)
+        """),
+        {"relation": hub["derived"], "n": MANY},
+    )
+    db.commit()
+    try:
+        body = bundle_export(client, admin, hub["group"])
+        # 허브가 넣은 다섯(프로젝트 1 · 과제 2 · 모델 2)과 표에 넣은 것 전부.
+        assert body["counts"]["objects"] == MANY + 5, body["counts"]
+        edges = [
+            (one["src"], one["dst"]) for batch in body["relations"] for one in batch["rows"]
+        ]
+        assert edges == [("M-2", "M-1")]
+        assert body["counts"]["tombstones"] == 0, body["counts"]
+    finally:
+        # 다른 시험이 전체를 훑을 때 느려지지 않게 — 같은 시험 DB 를 함께 쓴다.
+        db.execute(
+            text("DELETE FROM object_relation_tombstones WHERE relation = :relation"),
+            {"relation": hub["derived"]},
+        )
+        db.execute(
+            text("DELETE FROM objects WHERE type_id = :type_id AND key LIKE 'X-%'"),
+            {"type_id": model.id},
+        )
+        db.commit()

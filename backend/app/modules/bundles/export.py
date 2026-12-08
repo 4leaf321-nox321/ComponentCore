@@ -28,8 +28,8 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import Select, select
+from sqlalchemy.orm import Session, aliased
 
 from app.modules.objects import aliases
 from app.modules.objects.bulk import MAX_ROWS, relation_defs
@@ -42,6 +42,7 @@ from app.modules.objects.models import (
 from app.modules.objects.services import properties_of
 from app.modules.ontology import importer, interfaces
 from app.modules.ontology.models import NavGroup, ObjectType, PropertyDef, RelationType
+from app.shared.batches import any_of
 from app.shared.errors import Conflict, NotFound, code
 
 FORMAT = "sp-bundle/1"
@@ -194,9 +195,7 @@ def export_group(
 
     kind_slugs = [one["slug"] for one in relation_types]
     type_by_object = {row.id: type_of[row.type_id].slug for row in rows}
-    relations = _relations(
-        db, [one["slug"] for one in relation_types], type_by_object, names, warnings
-    )
+    relations = _relations(db, kind_slugs, list(type_of), type_by_object, names, warnings)
     # **살아 있는 것과 겹치는 무덤은 빼고 보낸다** — 아래에서 왜 그런지 적는다.
     tombstones = _tombstones(
         db,
@@ -275,7 +274,9 @@ def _tombstones(
     won_ids = {one.merged_into_id for one in gone if one.merged_into_id}
     winners = {
         one.id: one.key or one.label
-        for one in db.scalars(select(ObjectInstance).where(ObjectInstance.id.in_(won_ids)))
+        for one in db.scalars(
+            select(ObjectInstance).where(any_of(ObjectInstance.id, list(won_ids)))
+        )
     }
     objects = [
         {
@@ -299,7 +300,9 @@ def _tombstones(
         end_ids = {one.src_object_id for one in graves} | {one.dst_object_id for one in graves}
         ends = {
             one.id: one
-            for one in db.scalars(select(ObjectInstance).where(ObjectInstance.id.in_(end_ids)))
+            for one in db.scalars(
+                select(ObjectInstance).where(any_of(ObjectInstance.id, list(end_ids)))
+            )
         }
         for grave in graves:
             start, end = ends.get(grave.src_object_id), ends.get(grave.dst_object_id)
@@ -411,29 +414,58 @@ def _name(raw: Any, names: dict[uuid.UUID, str]) -> str:
         return str(raw)
 
 
+def _inside[T: tuple[Any, ...]](statement: Select[T], type_ids: list[uuid.UUID]) -> Select[T]:
+    """선 질의를 **양끝이 그 타입들의 살아 있는 객체인 것**으로 — 끝 객체를 이어 붙여 거른다.
+
+    id 목록으로 거르면 바인드 변수가 객체 수만큼 든다(아래 `_relations` 의 ⚠️).
+    """
+    src = aliased(ObjectInstance)
+    dst = aliased(ObjectInstance)
+    return (
+        statement.join(src, src.id == ObjectRelation.src_object_id)
+        .join(dst, dst.id == ObjectRelation.dst_object_id)
+        .where(
+            src.type_id.in_(type_ids),
+            src.deleted_at.is_(None),
+            dst.type_id.in_(type_ids),
+            dst.deleted_at.is_(None),
+        )
+    )
+
+
 def _relations(
     db: Session,
     kinds: list[str],
+    type_ids: list[uuid.UUID],
     type_by_object: dict[uuid.UUID, str],
     names: dict[uuid.UUID, str],
     warnings: list[str],
 ) -> list[dict[str, Any]]:
-    """내보내는 관계 종류의 줄 — 출발 타입마다. **붙은 속성도 함께 간다.**"""
+    """내보내는 관계 종류의 줄 — 출발 타입마다. **붙은 속성도 함께 간다.**
+
+    ⚠️ **양끝을 객체 id 목록으로 묻지 않는다** — 끝 객체를 이어 붙여 「내보내는 타입 · 안
+       지운 것」 으로 거른다. 예전에는 실을 객체의 id 를 출발 · 도착에 한 번씩 넣어 바인드
+       변수가 객체 수의 두 배였고, **객체 32,768개부터 묶음 내보내기가 통째로 실패했다**
+       (「number of parameters must be between 0 and 65535」, SP 0.4.74 `59eb481`). 이제
+       바인드는 타입 · 관계 종류 수만큼이다.
+    """
     if not kinds or not names:
         return []
     defs_of = {
         one.slug: relation_defs(db, one)
         for one in db.scalars(select(RelationType).where(RelationType.slug.in_(kinds)))
     }
-    edges = db.scalars(
-        select(ObjectRelation)
-        .where(
-            ObjectRelation.relation.in_(kinds),
-            ObjectRelation.src_object_id.in_(list(names)),
-            ObjectRelation.dst_object_id.in_(list(names)),
+    edges = [
+        edge
+        for edge in db.scalars(
+            _inside(select(ObjectRelation), type_ids)
+            .where(ObjectRelation.relation.in_(kinds))
+            .order_by(ObjectRelation.created_at, ObjectRelation.id)
         )
-        .order_by(ObjectRelation.created_at, ObjectRelation.id)
-    )
+        # 객체를 읽은 뒤에 생긴 끝은 뺀다 — 질의마다 그때의 상태를 보므로(READ COMMITTED)
+        # 그 사이 새로 만든 객체의 선이 걸릴 수 있다. 그 객체는 이 봉투에 없어 못 푼다.
+        if edge.src_object_id in names and edge.dst_object_id in names
+    ]
     rows_by_type: dict[str, list[dict[str, Any]]] = {}
     for edge in edges:
         row: dict[str, Any] = {
