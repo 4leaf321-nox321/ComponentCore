@@ -187,6 +187,19 @@ jobs:
             printf '```\n\n'
             printf '**푼 뒤가 아니라 옮긴 직후에 체크섬을 맞춥니다** — 절반만 받아진 tar 는\n'
             printf '푸는 순간에야 드러나고, 그때는 배포하려고 서버에 붙어 있는 자리입니다.\n'
+            # **이 판에서 확인할 것** — 판 글(`backend/seeds/notices/<날짜>-<태그>.md`)의
+            # 「확인해 주십시오」 를 그대로 붙인다. 이것도 이 릴리스에서만 다른 것이고, 글의 정본은
+            # 판 글 하나다(공지로도 나간다) — 운영자가 갱신 직후 처음 마주칠 바뀐 동작(복구 절차 ·
+            # 백업 폴더 …)을 Release 를 받는 자리에서도 본다(2026-12-08, SimEngBay 제안).
+            seed=$(ls backend/seeds/notices/*-"${GITHUB_REF_NAME}".md 2>/dev/null | head -n1 || true)
+            if [[ -n "$seed" ]]; then
+              check=$(awk '/^■ 확인해 주십시오/{f=1; next} /^■ /{f=0} f' "$seed")
+              if [[ -n "${check//[[:space:]]/}" ]]; then
+                printf '\n## 이 판에서 확인할 것\n\n'
+                printf '판 글(`%s`)의 「확인해 주십시오」 그대로입니다.\n\n' "$seed"
+                printf '%s\n' "$check"
+              fi
+            fi
           } > "$RUNNER_TEMP/notes.md"
 
           gh release create "${GITHUB_REF_NAME}" "$tarball" "$sha" \
