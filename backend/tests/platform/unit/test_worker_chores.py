@@ -1,0 +1,71 @@
+"""워커의 살림살이(`worker.PlatformChores.tick`) — **하나가 실패해도 나머지와 작업 집기는
+간다.**
+
+전에는 정리 하나가 예외를 내면 워커 바퀴의 큰 `try` 로 빠져 그 바퀴의 `claim_next` 까지 못
+가고, 다음 바퀴도 같은 정리에서 또 빠져 작업이 하나도 안 돌았다(SP ADR 0103 §7). 이제 일마다
+예외를 따로 잡고, 차례 시각은 시작할 때 옮겨 실패한 일이 곧장 다시 돌지 않는다.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app import worker
+
+
+def _fresh(monkeypatch: pytest.MonkeyPatch) -> tuple[worker.PlatformChores, list[str]]:
+    ran: list[str] = []
+    monkeypatch.setattr(worker.tasks, "heartbeat", lambda *_a: ran.append("beat"))
+    monkeypatch.setattr(
+        worker.PlatformChores, "_recover", staticmethod(lambda: ran.append("recover"))
+    )
+    monkeypatch.setattr(
+        worker.PlatformChores, "retry_webhooks", staticmethod(lambda: ran.append("webhooks"))
+    )
+    chores = worker.PlatformChores("w-test")
+    chores._gc_every = 0.0  # 고아 정리 스레드는 띄우지 않는다
+    chores._last_purge = chores._last_recover = chores._last_webhook = 0.0
+    return chores, ran
+
+
+def test_정리_하나가_실패해도_나머지는_돌고_예외를_내지_않는다(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    chores, ran = _fresh(monkeypatch)
+
+    def broken() -> None:
+        raise RuntimeError("정리가 터졌다")
+
+    monkeypatch.setattr(worker.PlatformChores, "_purge", staticmethod(broken))
+    chores.tick()  # 예외가 새지 않는다 — 바퀴는 claim_next 로 간다
+    assert ran == ["beat", "recover", "webhooks"]
+    assert "살림살이 「오래된 기록 정리」 실패" in caplog.text
+
+
+def test_실패한_일은_차례_시각을_옮겨_곧장_다시_돌지_않는다(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chores, _ran = _fresh(monkeypatch)
+    calls: list[int] = []
+
+    def broken() -> None:
+        calls.append(1)
+        raise RuntimeError("또")
+
+    monkeypatch.setattr(worker.PlatformChores, "_purge", staticmethod(broken))
+    chores.tick()
+    chores.tick()  # 바로 다음 바퀴 — PURGE_EVERY 가 안 지났다
+    assert calls == [1]
+
+
+def test_박동을_못_남겨도_바퀴는_간다(monkeypatch: pytest.MonkeyPatch) -> None:
+    chores, ran = _fresh(monkeypatch)
+
+    def no_db(*_a: object) -> None:
+        raise ConnectionError("DB 가 잠깐 끊겼다")
+
+    monkeypatch.setattr(worker.tasks, "heartbeat", no_db)
+    monkeypatch.setattr(worker.PlatformChores, "_purge", staticmethod(lambda: None))
+    chores.tick()
+    assert ran == ["recover", "webhooks"]
+    assert chores._last_beat == 0.0  # 다음 바퀴에 다시 남긴다

@@ -15,6 +15,7 @@ import socket
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from types import FrameType
 
 from app import handlers, version
@@ -65,38 +66,28 @@ class PlatformChores:
                 webhooks.enqueue_dispatch(db)
 
     def tick(self) -> None:
+        """살림살이를 차례대로 — **하나가 실패해도 나머지와 작업 집기는 그대로 간다.** 예외를
+        밖으로 내지 않는다(SP ADR 0103 §7). 전에는 정리 하나가 예외를 내면 바퀴의 큰 `try` 로
+        빠져 그 바퀴의 `claim_next` 까지 못 가고, 다음 바퀴도 같은 정리에서 또 빠져 **작업이
+        하나도 안 돌았다**. 차례 시각은 시작할 때 옮긴다 — 실패해도 곧장 다시 돌지 않는다."""
         now = time.monotonic()
         if now - self._last_beat >= self.HEARTBEAT_EVERY:
-            tasks.heartbeat(self.worker_id, None)
-            self._last_beat = now
-        if now - self._last_recover >= self.RECOVER_EVERY:
-            with SessionLocal() as db:
-                revived = tasks.recover_stale(db)
-            if revived:
-                logger.warning("멎은 데이터 작업 %d개를 되살렸습니다", revived)
-            self._last_recover = now
-        if now - self._last_webhook >= webhooks.RETRY_AFTER_SECONDS:
-            self.retry_webhooks()
-            self._last_webhook = now
-        if now - self._last_purge >= self.PURGE_EVERY:
-            with SessionLocal() as db:
-                gone = tasks.purge_expired_files(db)
-                old_tasks = tasks.purge_old_jobs(db)
-                old_graves = tasks.purge_old_tombstones(db)
-                old_undo = tasks.purge_old_undo_journals(db)
-                # 접근 로그는 보관 기간이 지난 것만. 감사 기록은 안 지운다.
-                old_access = retention.purge_old_access_logs(db)
-            if gone or old_tasks or old_graves or old_undo or old_access:
-                logger.info(
-                    "정리: 작업 파일 %d개 · 끝난 데이터 작업 %d개 · 끊긴 선의 무덤 %d개 · "
-                    "되돌릴 기록 %d줄 · 접근 로그 %d줄",
-                    gone,
-                    old_tasks,
-                    old_graves,
-                    old_undo,
-                    old_access,
+            try:
+                tasks.heartbeat(self.worker_id, None)
+                self._last_beat = now
+            except Exception:  # DB 가 잠깐 끊겼다 — 다음 바퀴에 다시(박동은 늦추지 않는다)
+                logger.warning(
+                    "워커 박동을 남기지 못했습니다 — 다음 바퀴에 다시", exc_info=True
                 )
+        if now - self._last_recover >= self.RECOVER_EVERY:
+            self._last_recover = now
+            self._step("멎은 데이터 작업 복구", self._recover)
+        if now - self._last_webhook >= webhooks.RETRY_AFTER_SECONDS:
+            self._last_webhook = now
+            self._step("밀린 웹훅 재발송", self.retry_webhooks)
+        if now - self._last_purge >= self.PURGE_EVERY:
             self._last_purge = now
+            self._step("오래된 기록 정리", self._purge)
         if self._gc_every and now - self._last_gc >= self._gc_every:
             # **따로 돈다** — 큰 저장소를 훑는 동안 바퀴(박동 · 작업)가 멎지 않게.
             self._last_gc = now
@@ -105,6 +96,40 @@ class PlatformChores:
                     target=_clean_orphans, name="filestore-gc", daemon=True
                 )
                 self._gc_thread.start()
+
+    @staticmethod
+    def _step(label: str, run: Callable[[], None]) -> None:
+        try:
+            run()
+        except Exception:
+            logger.exception("살림살이 「%s」 실패 — 다음 차례에 다시", label)
+
+    @staticmethod
+    def _recover() -> None:
+        with SessionLocal() as db:
+            revived = tasks.recover_stale(db)
+        if revived:
+            logger.warning("멎은 데이터 작업 %d개를 되살렸습니다", revived)
+
+    @staticmethod
+    def _purge() -> None:
+        with SessionLocal() as db:
+            gone = tasks.purge_expired_files(db)
+            old_tasks = tasks.purge_old_jobs(db)
+            old_graves = tasks.purge_old_tombstones(db)
+            old_undo = tasks.purge_old_undo_journals(db)
+            # 접근 로그는 보관 기간이 지난 것만. 감사 기록은 안 지운다.
+            old_access = retention.purge_old_access_logs(db)
+        if gone or old_tasks or old_graves or old_undo or old_access:
+            logger.info(
+                "정리: 작업 파일 %d개 · 끝난 데이터 작업 %d개 · 끊긴 선의 무덤 %d개 · "
+                "되돌릴 기록 %d줄 · 접근 로그 %d줄",
+                gone,
+                old_tasks,
+                old_graves,
+                old_undo,
+                old_access,
+            )
 
     def run_one(self) -> bool:
         """데이터 작업 하나 — 돌렸으면 True(박동은 `process_one` 이 끝에서 남긴다)."""

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -49,6 +50,12 @@ FILES_CLEANUP_HALTED = "files.cleanup_halted"
 """첨부 저장소의 자동 정리가 저장소 대부분을 지우려 해 멈췄다(`files/gc.halt`) — 다른 DB 의
 저장소를 보고 있을 수 있다. 사람이 정리할 때까지 차례마다 멈추므로 **하루에 한 번만**
 알린다."""
+
+
+NOTICE_EVERY = timedelta(hours=20)
+"""같은 일을 되풀이해 알리지 않는 간격 — 멈춘 상태가 사람이 고칠 때까지 차례마다 다시 서므로,
+하루에 한 번쯤이면 잊지 않게 하면서 종을 잡음으로 만들지 않는다(`files/gc.HALT_NOTICE_EVERY` 와
+같은 생각, SP 에서 들였다)."""
 
 
 def notify(
@@ -93,6 +100,38 @@ def notify_system_admins(
     for user_id in admins:
         notify(db, user_id=user_id, kind=kind, title=title, body=body, link=link)
     return len(admins)
+
+
+def notify_system_admins_once(
+    db: Session,
+    *,
+    kind: str,
+    title: str,
+    body: str | None = None,
+    link: str | None = None,
+    now: datetime | None = None,
+) -> bool:
+    """`notify_system_admins` 와 같되 **같은 알림(종류 · 제목 · 링크)이 `NOTICE_EVERY` 안에
+    이미 갔으면 안 보낸다.** 보냈으면 참. 부르는 쪽이 커밋한다.
+
+    멈춘 상태(받는 쪽이 죽은 웹훅 등)는 사람이 고칠 때까지 차례마다 다시 선다 — 그때마다
+    알리면 1분에 하나씩 쌓이고, 사람은 그 종류를 통째로 지운다. 시각은 DB 에 남은 알림으로
+    본다 — 워커를 다시 띄워도, 두 서버의 워커가 함께 봐도 한 번이다."""
+    since = (now or datetime.now(UTC)) - NOTICE_EVERY
+    recent = db.scalar(
+        select(Notification.id)
+        .where(
+            Notification.kind == kind,
+            Notification.title == title,
+            Notification.link.is_not_distinct_from(link),
+            Notification.created_at >= since,
+        )
+        .limit(1)
+    )
+    if recent is not None:
+        return False
+    notify_system_admins(db, kind=kind, title=title, body=body, link=link)
+    return True
 
 
 def unread_count(db: Session, user_id: uuid.UUID) -> int:
