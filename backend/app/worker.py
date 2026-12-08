@@ -49,10 +49,13 @@ class PlatformChores:
     def __init__(self, worker_id: str) -> None:
         self.worker_id = worker_id
         now = time.monotonic()
-        self._last_beat = 0.0
-        self._last_recover = 0.0
-        self._last_purge = 0.0
-        self._last_webhook = 0.0
+        # **첫 바퀴에 다 돈다** — `time.monotonic()` 은 부팅부터 센 초라, 0 에서 시작하면 「첫
+        # 바퀴에 정리가 돈다」 가 가동 시간이 그 간격(정리는 1시간)을 넘을 때만 참이었다(막 뜬
+        # CI 러너에서 드러났다, 2026-12-08). -inf 면 가동 시간과 상관없이 첫 바퀴에 돈다.
+        self._last_beat = float("-inf")
+        self._last_recover = float("-inf")
+        self._last_purge = float("-inf")
+        self._last_webhook = float("-inf")
         hours = get_settings().filestore_gc_hours
         self._gc_every = hours * 3600.0 if hours > 0 else 0.0
         self._last_gc = now - max(self._gc_every - self.GC_FIRST_AFTER, 0.0)
