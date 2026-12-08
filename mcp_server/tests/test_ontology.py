@@ -121,3 +121,19 @@ def test_안내서는_옮긴_이름만_말한다() -> None:
     assert "정본은 SP" in sections["platforms"]
     overview = asyncio.run(ontology.ontology_guide(_ctx(None)))
     assert overview["topic"] == "overview" and "extensions" not in overview["more_topics"]
+
+
+def test_객체를_고칠_때_읽은_때를_함께_보내고_바꿀_것이_없으면_안_싣는다() -> None:
+    """`base_updated_at` — 그 사이 다른 사람이 고쳤으면 서버가 덮지 않고 409(OBJECTS-0162,
+    SP ADR 0103 §1). 받은 글자 그대로 싣는다(시각으로 바꾸면 자릿수가 잘린다)."""
+    seen = _serve(lambda _r: httpx.Response(200, json={"id": "o1"}))
+    stamp = "2026-12-08T09:00:00.123456+09:00"
+    asyncio.run(
+        ontology.object_update(_ctx(), "part", "o1", label="볼트", base_updated_at=stamp)
+    )
+    assert seen[0].method == "PATCH"
+    assert json.loads(seen[0].content) == {"label": "볼트", "base_updated_at": stamp}
+    # 바꿀 칸이 없으면 이것만으로는 아무것도 안 보낸다.
+    seen = _serve(lambda _r: httpx.Response(200, json={}))
+    got = asyncio.run(ontology.object_update(_ctx(), "part", "o1", base_updated_at=stamp))
+    assert seen == [] and got["message"] == "바꿀 것이 없었습니다"

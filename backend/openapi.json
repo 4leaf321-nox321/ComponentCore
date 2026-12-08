@@ -40991,6 +40991,18 @@
               }
             ],
             "title": "Valid To Year"
+          },
+          "base_updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Updated At"
           }
         },
         "type": "object",
@@ -46892,6 +46904,18 @@
             "type": "string",
             "format": "uuid",
             "title": "Entry Id"
+          },
+          "base_updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Updated At"
           }
         },
         "type": "object",
