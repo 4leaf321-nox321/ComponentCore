@@ -11,11 +11,12 @@ from __future__ import annotations
 import pytest
 
 from app import worker
+from app.modules.tasks import services as tasks
 
 
 def _fresh(monkeypatch: pytest.MonkeyPatch) -> tuple[worker.PlatformChores, list[str]]:
     ran: list[str] = []
-    monkeypatch.setattr(worker.tasks, "heartbeat", lambda *_a: ran.append("beat"))
+    monkeypatch.setattr(tasks, "heartbeat", lambda *_a: ran.append("beat"))
     monkeypatch.setattr(
         worker.PlatformChores, "_recover", staticmethod(lambda: ran.append("recover"))
     )
@@ -64,7 +65,7 @@ def test_박동을_못_남겨도_바퀴는_간다(monkeypatch: pytest.MonkeyPatc
     def no_db(*_a: object) -> None:
         raise ConnectionError("DB 가 잠깐 끊겼다")
 
-    monkeypatch.setattr(worker.tasks, "heartbeat", no_db)
+    monkeypatch.setattr(tasks, "heartbeat", no_db)
     monkeypatch.setattr(worker.PlatformChores, "_purge", staticmethod(lambda: None))
     chores.tick()
     assert ran == ["recover", "webhooks"]
