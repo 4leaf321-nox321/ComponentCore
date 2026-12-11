@@ -223,6 +223,10 @@ def auto_refresh(*, now: datetime | None = None) -> str:
         if db is None:
             return "busy"
         state = _auto(db)
+        # 읽은 트랜잭션을 **받기 전에 닫는다** — SimEngBay 의 답(최대 15초)을 기다리는 동안
+        # `server_settings` 의 잠금을 쥔 채로 있지 않게(같은 때의 마이그레이션이 기다린다 —
+        # SimEngBay 의 검토, 2026-12-11). advisory 잠금은 세션 단위라 그대로다.
+        db.rollback()
         if not _due(state, now, timedelta(hours=hours)):
             return "not_due"
         try:

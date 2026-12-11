@@ -543,3 +543,42 @@ def test_받는_종류의_지문은_판_번호를_보지_않는다() -> None:
     assert capabilities_store.kind_fingerprint(_bumped(TABLES, "v1.2.3")) == base
     assert capabilities_store.kind_fingerprint(list(reversed(TABLES))) == base, "차례도"
     assert capabilities_store.kind_fingerprint(TABLES[:1]) != base
+
+
+def test_받는_동안에는_설정_표를_쥔_트랜잭션이_없다(
+    seb: Callable[[Answer], list[httpx.Request]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SimEngBay 의 답(최대 15초)을 기다리는 동안 상태 줄을 읽은 트랜잭션을 열어 두면, 그동안
+    `server_settings` 에 잠금을 쥔 「idle in transaction」 이 생겨 같은 때의 마이그레이션
+    (ALTER)이 그만큼 기다린다(SimEngBay 의 검토, 2026-12-11). 읽은 뒤 닫고 받는다 — advisory
+    잠금은 세션 단위라 그대로다."""
+    from sqlalchemy import text
+
+    from app.database import engine
+
+    monkeypatch.setattr(get_settings(), "capabilities_refresh_hours", 24)
+    seb(lambda _: httpx.Response(200, json=TABLES))
+    held: list[int] = []
+    real = capabilities_store._fetch
+
+    def watching() -> Any:
+        with engine.connect() as other:
+            held.append(
+                int(
+                    other.scalar(
+                        text(
+                            "SELECT count(*) FROM pg_locks l "
+                            "JOIN pg_class c ON c.oid = l.relation "
+                            "WHERE c.relname = 'server_settings' "
+                            "AND l.pid <> pg_backend_pid()"
+                        )
+                    )
+                    or 0
+                )
+            )
+        return real()
+
+    monkeypatch.setattr(capabilities_store, "_fetch", watching)
+    assert capabilities_store.auto_refresh() == "ok"
+    assert held == [0]
