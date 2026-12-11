@@ -28162,6 +28162,46 @@
             ],
             "title": "Fetched At"
           },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "auto_every_hours": {
+            "type": "integer",
+            "title": "Auto Every Hours"
+          },
+          "next_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next At"
+          },
+          "failures": {
+            "type": "integer",
+            "title": "Failures"
+          },
+          "failing_since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failing Since"
+          },
+          "last_error": {
+            "type": "string",
+            "title": "Last Error"
+          },
           "tables": {
             "anyOf": [
               {
@@ -28182,6 +28222,12 @@
           "base_url",
           "source",
           "fetched_at",
+          "mode",
+          "auto_every_hours",
+          "next_at",
+          "failures",
+          "failing_since",
+          "last_error",
           "tables"
         ],
         "title": "CapabilitiesOut",

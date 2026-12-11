@@ -30,8 +30,21 @@ export interface CapabilitiesStatus {
   base_url: string
   source: string
   fetched_at: string | null
+  /** 마지막으로 어떻게 받았나 — `auto`(워커가 저절로) · `manual`(관리자가 「갱신」). 옛 서버는 안 보낸다. */
+  mode?: string
+  /** 저절로 받는 간격(시간) — 0 이면 저절로 안 받는다. */
+  auto_every_hours?: number
+  /** 저절로 받는 다음 차례 — 끄거나 주소 · 토큰이 비면 null. */
+  next_at?: string | null
+  /** 저절로 받기가 잇달아 실패한 수와 그 까닭(손 갱신의 오류와 같은 말). */
+  failures?: number
+  failing_since?: string | null
+  last_error?: string
   tables: CapabilityTable[] | null
 }
+
+/** 마지막 갱신 옆의 꼬리 — 저절로 받았나, 손으로 받았나. */
+const MODE_LABELS: Record<string, string> = { auto: '저절로', manual: '손으로' }
 
 /** 해석 종류의 이름 — 사양표와 같은 말(모르는 종류는 그대로). */
 const ANALYSIS_LABELS: Record<string, string> = {
@@ -71,7 +84,8 @@ export function CapabilitiesCard() {
       <CardContent className="space-y-3 text-sm">
         <p className="text-muted-foreground">
           해석 쪽(SimEngBay)이 솔버마다 받는 해석과 항목입니다. 케이스에 대상 솔버를 지정한 해석 조건을 저장하거나 DOE를 생성할 때, 이 표에 없는
-          해석이나 항목은 저장되지 않습니다. 서버에 둔 복사본으로 확인하므로 SimEngBay가 꺼져 있어도 저장할 수 있습니다.
+          해석이나 항목은 저장되지 않습니다. 서버에 둔 복사본으로 확인하므로 SimEngBay가 꺼져 있어도 저장할 수 있습니다. 복사본은 서버가 정해진
+          간격마다 저절로 받으며, 받는 종류가 바뀌면 시스템 관리자에게 알립니다. 바로 받으려면 ‘갱신’을 누르십시오.
         </p>
         <ErrorNotice error={status.error ?? error} />
         {s && !s.configured && <p className="text-amber-700 dark:text-amber-400">{s.missing} 능력표를 갱신하려면 .env에 값을 넣고 서버를 다시 시작하십시오.</p>}
@@ -83,8 +97,27 @@ export function CapabilitiesCard() {
             </div>
             <div className="flex justify-between gap-4">
               <span className="text-muted-foreground">마지막 갱신</span>
-              <span className="text-xs">{s.fetched_at ? shownDateTime(s.fetched_at) : '받은 적 없음'}</span>
+              <span className="text-xs">
+                {s.fetched_at ? shownDateTime(s.fetched_at) : '받은 적 없음'}
+                {s.fetched_at && s.mode && MODE_LABELS[s.mode] ? ` · ${MODE_LABELS[s.mode]}` : ''}
+              </span>
             </div>
+            {s.configured && s.auto_every_hours !== undefined && (
+              <div className="flex justify-between gap-4">
+                <span className="text-muted-foreground">저절로 받기</span>
+                <span className="text-xs">
+                  {s.auto_every_hours > 0
+                    ? `${s.auto_every_hours}시간마다${s.next_at ? ` · 다음 ${shownDateTime(s.next_at)}` : ''}`
+                    : '꺼짐(CAPABILITIES_REFRESH_HOURS=0) — 손으로만 받습니다'}
+                </span>
+              </div>
+            )}
+            {(s.failures ?? 0) > 0 && (
+              <p className="text-amber-700 dark:text-amber-400">
+                저절로 받기가 {s.failures}번 잇달아 실패했습니다{s.failing_since ? `(${shownDateTime(s.failing_since)}부터)` : ''}: {s.last_error} 받아 둔
+                능력표는 그대로 씁니다.
+              </p>
+            )}
             {s.source && s.source !== s.base_url && (
               <p className="text-amber-700 dark:text-amber-400">
                 복사본은 다른 주소({s.source})에서 받은 것입니다. 지금 주소에서 다시 받으려면 ‘갱신’을 누르십시오.

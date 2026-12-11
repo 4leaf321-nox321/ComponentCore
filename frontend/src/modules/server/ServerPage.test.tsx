@@ -167,3 +167,61 @@ test('해석 쪽 능력표 — .env 가 비면 무엇이 비었는지 말하고 
   expect(await screen.findByText(/SIMENGBAY_TOKEN\(토큰\) 값이 설정되지 않았습니다/)).toBeInTheDocument()
   expect(screen.getByRole('button', { name: '갱신' })).toBeDisabled()
 })
+
+test('해석 쪽 능력표 — 저절로 받았는지 · 다음 차례 · 잇단 실패를 보인다', async () => {
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    if (url.endsWith('/server/capabilities')) {
+      return json({
+        configured: true,
+        missing: '',
+        base_url: 'https://seb.example/simengbay',
+        source: 'https://seb.example/simengbay',
+        fetched_at: '2026-12-10T03:00:00Z',
+        mode: 'auto',
+        auto_every_hours: 24,
+        next_at: '2026-12-11T03:00:00Z',
+        failures: 2,
+        failing_since: '2026-12-11T03:00:00Z',
+        last_error: 'SimEngBay가 토큰을 거부했습니다.',
+        tables: [{ solver: 'calculix', version: null, receiver_version: 'v0.40.1', analyses: { modal: {} } }],
+      })
+    }
+    if (url.endsWith('/server/settings')) return json([])
+    return json({ error: { code: 'X', message: '없음' } }, 500)
+  })
+  render(<ServerPage />)
+  expect(await screen.findByText(/· 저절로$/)).toBeInTheDocument()
+  expect(screen.getByText(/^24시간마다 · 다음 /)).toBeInTheDocument()
+  expect(screen.getByText(/저절로 받기가 2번 잇달아 실패했습니다.*토큰을 거부했습니다/)).toBeInTheDocument()
+})
+
+test('해석 쪽 능력표 — 간격이 0 이면 손으로만 받는다고 말한다', async () => {
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    if (url.endsWith('/server/capabilities')) {
+      return json({
+        configured: true,
+        missing: '',
+        base_url: 'https://seb.example',
+        source: 'https://seb.example',
+        fetched_at: '2026-12-10T03:00:00Z',
+        mode: 'manual',
+        auto_every_hours: 0,
+        next_at: null,
+        failures: 0,
+        failing_since: null,
+        last_error: '',
+        tables: [],
+      })
+    }
+    if (url.endsWith('/server/settings')) return json([])
+    return json({ error: { code: 'X', message: '없음' } }, 500)
+  })
+  render(<ServerPage />)
+  expect(await screen.findByText(/· 손으로$/)).toBeInTheDocument()
+  expect(screen.getByText('꺼짐(CAPABILITIES_REFRESH_HOURS=0) — 손으로만 받습니다')).toBeInTheDocument()
+  expect(screen.queryByText(/잇달아 실패했습니다/)).toBeNull()
+})

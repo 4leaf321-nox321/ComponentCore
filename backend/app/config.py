@@ -198,6 +198,11 @@ class Settings(BaseSettings):
     **비우면 능력표를 갱신할 수 없다** — 저장 · 내보내기는 마지막으로 받아 둔 복사본으로
     거르고, 복사본이 없으면 거르지 않는다(지금까지와 같다)."""
 
+    capabilities_refresh_hours: int = 24
+    """해석 쪽 능력표를 **저절로** 받는 간격(시간). 0 이면 안 받는다(손 갱신만). 워커가 받고,
+    받는 종류가 바뀌었을 때만 시스템 관리자에게 알린다 — 판 번호만 바뀐 것은 조용히 둔다.
+    주소 · 토큰이 비면 돌지 않는다(`modules/server/capabilities_store.auto_refresh`)."""
+
     simengbay_token: str = ""
     """SimEngBay 의 개인 토큰(`<설치 이름>_pat_…`, 범위 `read`). 서버가 대신 부르는 자격이다.
 

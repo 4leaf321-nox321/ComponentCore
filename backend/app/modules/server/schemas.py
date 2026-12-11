@@ -80,5 +80,18 @@ class CapabilitiesOut(BaseModel):
     source: str
     """복사본을 받은 바탕 주소 — 주소를 바꾼 뒤 갱신하지 않았으면 `base_url` 과 다르다."""
     fetched_at: datetime | None
+    mode: str
+    """마지막으로 어떻게 받았나 — `auto`(워커가 저절로) · `manual`(관리자가 「갱신」) · 빈
+    값(모름 · 받은 적 없음)."""
+    auto_every_hours: int
+    """저절로 받는 간격(`CAPABILITIES_REFRESH_HOURS`). 0 이면 저절로 안 받는다."""
+    next_at: datetime | None
+    """저절로 받는 다음 차례 — 끄거나 주소 · 토큰이 비면 None. 워커가 10분마다 보므로 그만큼
+    늦을 수 있다."""
+    failures: int
+    """저절로 받기가 잇달아 실패한 수 — 성공(손 갱신 포함)하면 0."""
+    failing_since: datetime | None
+    last_error: str
+    """마지막 실패의 까닭 — 손 갱신의 오류와 같은 말(토큰 · 범위 · 주소)."""
     tables: list[Any] | None
     """받은 그대로(솔버마다 한 장). 받은 적이 없으면 None — 그때는 거르지 않는다."""

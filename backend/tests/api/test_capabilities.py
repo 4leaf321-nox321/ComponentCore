@@ -80,10 +80,11 @@ def no_copy(db: Session) -> Iterator[None]:
     않게)."""
 
     def clear() -> None:
-        row = db.get(ServerSetting, capabilities_store.KEY)
-        if row is not None:
-            db.delete(row)
-            db.commit()
+        for key in (capabilities_store.KEY, capabilities_store.AUTO_KEY):
+            row = db.get(ServerSetting, key)
+            if row is not None:
+                db.delete(row)
+        db.commit()
 
     clear()
     yield
@@ -362,3 +363,183 @@ def test_v2_로_낼_때_대상_솔버를_비운_케이스의_단계_칸은_모�
     message = doe.json()["error"]["message"]
     assert "‘하중 단계’ 칸을 아직 받지 않습니다" in message
     assert "케이스 ‘단계’은(는) 대상 솔버를 비웠으므로 해석 쪽의 모든 솔버가" in message
+
+
+# --- 저절로 받기(SimEngBay 요청, 2026-12-11) ----------------------------------------------
+#
+# 워커의 살림살이가 `auto_refresh` 를 부른다 — 차례는 DB 에 남은 마지막 시도로 정하고, 받는
+# 종류가 바뀌었을 때만 알린다. 시각은 `now` 로 흉내 낸다(하루 한 번 알림은 DB 의 실제 생성
+# 시각과 견주므로 흉내 시각을 지금보다 앞으로 잡는다).
+
+
+def _notices(db: Session, email: str, kind: str) -> list[Any]:
+    from sqlalchemy import select
+
+    from app.modules.accounts.models import User
+    from app.modules.notifications.models import Notification
+
+    db.expire_all()
+    user_id = db.scalar(select(User.id).where(User.email == email))
+    return list(
+        db.scalars(
+            select(Notification)
+            .where(Notification.user_id == user_id, Notification.kind == kind)
+            .order_by(Notification.created_at)
+        )
+    )
+
+
+def _bumped(tables: list[dict[str, Any]], version: str) -> list[dict[str, Any]]:
+    """판 번호만 바꾼 표 — 받는 종류는 같다."""
+    return [{**one, "receiver_version": version} for one in tables]
+
+
+def _status(db: Session) -> dict[str, Any]:
+    db.expire_all()
+    return capabilities_store.status(db)
+
+
+def test_저절로_받기는_간격마다_한_번이고_판_번호만_바뀌면_알리지_않는다(
+    admin: Signed,
+    db: Session,
+    seb: Callable[[Answer], list[httpx.Request]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.notifications import services as notifications
+
+    monkeypatch.setattr(get_settings(), "capabilities_refresh_hours", 24)
+    seen = seb(lambda _: httpx.Response(200, json=TABLES))
+    t0 = datetime.now(UTC) - timedelta(days=2)
+    assert capabilities_store.auto_refresh(now=t0) == "ok"
+    status = _status(db)
+    assert status["tables"] == TABLES and status["mode"] == "auto"
+    assert status["next_at"] == t0 + timedelta(hours=24)
+    assert capabilities_store.auto_refresh(now=t0 + timedelta(hours=23)) == "not_due"
+    assert len(seen) == 1
+
+    seb(lambda _: httpx.Response(200, json=_bumped(TABLES, "v9.9.9")))
+    assert capabilities_store.auto_refresh(now=t0 + timedelta(hours=24)) == "ok"
+    assert _status(db)["tables"][0]["receiver_version"] == "v9.9.9"
+    assert _notices(db, admin.email, notifications.CAPABILITIES_CHANGED) == [], "판 번호만"
+
+
+def test_받는_종류가_바뀌면_무엇이_열리고_닫혔는지_알린다(
+    admin: Signed,
+    db: Session,
+    seb: Callable[[Answer], list[httpx.Request]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import copy
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.notifications import services as notifications
+
+    monkeypatch.setattr(get_settings(), "capabilities_refresh_hours", 24)
+    seb(lambda _: httpx.Response(200, json=TABLES))
+    t0 = datetime.now(UTC) - timedelta(days=2)
+    assert capabilities_store.auto_refresh(now=t0) == "ok"
+    assert _notices(db, admin.email, notifications.CAPABILITIES_CHANGED) == [], (
+        "처음은 알리지 않는다"
+    )
+
+    changed = copy.deepcopy(TABLES)
+    calculix = next(one for one in changed if one["solver"] == "calculix")
+    calculix["analyses"]["multibody"] = {"loads": [{"name": "standard_earth_gravity"}]}
+    ansys = next(one for one in changed if one["solver"] == "ansys")
+    dropped = next(kind for kind, one in ansys["analyses"].items() if one.get("loads"))
+    gone = ansys["analyses"][dropped]["loads"].pop(0)["name"]
+    seb(lambda _: httpx.Response(200, json=changed))
+    assert capabilities_store.auto_refresh(now=t0 + timedelta(hours=25)) == "ok"
+
+    (sent,) = _notices(db, admin.email, notifications.CAPABILITIES_CHANGED)
+    assert sent.title == "해석 쪽 능력표의 받는 종류가 바뀌었습니다"
+    body = sent.body or ""
+    assert "calculix · 다물체 동역학(기구) 열림" in body
+    # 해석이 통째로 열리면 그 아래 항목은 줄로 세지 않는다.
+    assert "standard_earth_gravity" not in body
+    assert "ansys · " in body and f"하중 {gone} 닫힘" in body
+    assert "(저절로 받음" in body and sent.link == "/admin/server"
+
+
+def test_못_받으면_복사본을_두고_한_시간_뒤_다시_사흘_넘으면_하루_한_번_알린다(
+    admin: Signed,
+    db: Session,
+    seb: Callable[[Answer], list[httpx.Request]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.notifications import services as notifications
+
+    monkeypatch.setattr(get_settings(), "capabilities_refresh_hours", 24)
+    seb(lambda _: httpx.Response(200, json=TABLES))
+    t0 = datetime.now(UTC) - timedelta(days=5)
+    assert capabilities_store.auto_refresh(now=t0) == "ok"
+
+    envelope = {"error": {"code": "SEB-AUTH-0101", "message": "…", "request_id": "r"}}
+    seb(lambda _: httpx.Response(401, json=envelope))
+    first = t0 + timedelta(hours=24)
+    assert capabilities_store.auto_refresh(now=first) == "failed"
+    status = _status(db)
+    assert status["tables"] == TABLES, "있던 복사본을 둔다"
+    assert status["failures"] == 1 and "만료 또는 폐기" in status["last_error"]
+    assert status["next_at"] == first + capabilities_store.RETRY_AFTER
+    assert capabilities_store.auto_refresh(now=first + timedelta(minutes=30)) == "not_due"
+    assert capabilities_store.auto_refresh(now=first + timedelta(minutes=61)) == "failed"
+    assert _notices(db, admin.email, notifications.CAPABILITIES_FAILING) == [], "아직 사흘 전"
+
+    late = first + capabilities_store.FAILING_NOTICE_AFTER + timedelta(hours=1)
+    assert capabilities_store.auto_refresh(now=late) == "failed"
+    (sent,) = _notices(db, admin.email, notifications.CAPABILITIES_FAILING)
+    assert "만료 또는 폐기" in (sent.body or "") and "갱신" in (sent.body or "")
+    assert capabilities_store.auto_refresh(now=late + timedelta(hours=1)) == "failed"
+    assert len(_notices(db, admin.email, notifications.CAPABILITIES_FAILING)) == 1, (
+        "하루 한 번"
+    )
+
+    # 다시 받히면 실패가 지워진다.
+    seb(lambda _: httpx.Response(200, json=TABLES))
+    assert capabilities_store.auto_refresh(now=late + timedelta(hours=2)) == "ok"
+    status = _status(db)
+    assert (
+        status["failures"] == 0
+        and status["last_error"] == ""
+        and status["failing_since"] is None
+    )
+
+
+def test_주소_토큰이_비거나_간격이_0이면_돌지_않고_손_갱신은_다음_차례를_미룬다(
+    client: TestClient,
+    admin: Signed,
+    db: Session,
+    seb: Callable[[Answer], list[httpx.Request]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    seen = seb(lambda _: httpx.Response(200, json=TABLES))
+    monkeypatch.setattr(get_settings(), "capabilities_refresh_hours", 0)
+    assert capabilities_store.auto_refresh() == "off"
+    assert _status(db)["next_at"] is None
+    monkeypatch.setattr(get_settings(), "capabilities_refresh_hours", 24)
+    monkeypatch.setattr(get_settings(), "simengbay_token", "")
+    assert capabilities_store.auto_refresh() == "off"
+    assert seen == []
+
+    monkeypatch.setattr(get_settings(), "simengbay_token", TOKEN)
+    got = _refresh(client, admin).json()
+    assert got["mode"] == "manual" and got["auto_every_hours"] == 24
+    assert (
+        capabilities_store.auto_refresh(now=datetime.now(UTC) + timedelta(hours=1))
+        == "not_due"
+    )
+    assert len(seen) == 1
+
+
+def test_받는_종류의_지문은_판_번호를_보지_않는다() -> None:
+    base = capabilities_store.kind_fingerprint(TABLES)
+    assert capabilities_store.kind_fingerprint(_bumped(TABLES, "v1.2.3")) == base
+    assert capabilities_store.kind_fingerprint(list(reversed(TABLES))) == base, "차례도"
+    assert capabilities_store.kind_fingerprint(TABLES[:1]) != base
