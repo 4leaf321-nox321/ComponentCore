@@ -5,6 +5,7 @@
  * 대신 백엔드 `core/recipe/schema.py` 의 op 리터럴을 파일에서 긁는다.
  */
 
+/// <reference types="node" />
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 

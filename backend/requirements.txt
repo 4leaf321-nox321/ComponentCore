@@ -12,12 +12,12 @@ cadquery-ocp-novtk==7.9.3.1.1
 cadquery-ocp-proxy==7.9.3.1.1
 cairocffi==1.7.1
 cairosvg==2.9.1
-certifi==2026.7.22
+certifi==2026.11.20
 cffi==2.1.1
 charset-normalizer==3.5.1
 click==8.5.0
 cloudpickle==3.1.2
-cryptography==46.0.7
+cryptography==50.0.2
 cssselect2==0.10.0
 defusedxml==0.7.1
 et_xmlfile==2.0.0
@@ -36,7 +36,7 @@ ipython_pygments_lexers==1.1.1
 jedi==0.20.0
 joblib==1.6.0
 lib3mf==2.5.0
-Mako==1.4.1
+Mako==1.4.3
 MarkupSafe==3.0.3
 matplotlib-inline==0.2.2
 mpmath==1.3.0
@@ -49,7 +49,7 @@ owlrl==7.6.2
 packaging==26.3
 parso==0.8.7
 pexpect==4.9.0
-pillow==12.3.0
+pillow==13.0.0
 prompt_toolkit==3.0.53
 psutil==7.2.2
 psycopg-binary==3.3.5
@@ -61,7 +61,7 @@ pydantic-settings==2.15.0
 pydantic==2.13.5
 pydantic_core==2.46.5
 Pygments==2.21.0
-PyJWT==2.14.0
+PyJWT==2.15.1
 pyparsing==3.3.2
 python-dotenv==1.2.3
 python-multipart==0.0.32

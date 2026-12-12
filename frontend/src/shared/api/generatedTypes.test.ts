@@ -7,6 +7,7 @@
  * 두 번 태그 직전에 떨어졌다. 서버 스키마와 같은 모양을 손으로 적는다.
  */
 
+/// <reference types="node" />
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 

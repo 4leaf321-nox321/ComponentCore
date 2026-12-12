@@ -7,6 +7,7 @@
  * 모른다. 눈으로만 확인하던 것이라 조용히 갈릴 수 있어 글자로 잡아 둔다.
  */
 
+/// <reference types="node" />
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 

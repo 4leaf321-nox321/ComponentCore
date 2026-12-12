@@ -9,6 +9,7 @@
  * 계산하는 함수만 떼어 글자로 잡아 둔다.
  */
 
+/// <reference types="node" />
 import { readFileSync } from 'node:fs'
 
 import { describe, expect, it } from 'vitest'
