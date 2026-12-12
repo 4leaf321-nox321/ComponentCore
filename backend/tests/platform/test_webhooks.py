@@ -536,7 +536,11 @@ def test_포기_알림은_웹훅마다_하루에_한_번만(
     services.dispatcher.deliver_pending()
     shown = notifications_of(client, admin, "webhook.failed")
     assert len(shown) == before + 2
-    assert shown[0]["link"] == f"/admin/webhooks?hook={other['id']}"
+    # 차례(최신 먼저)가 아니라 있음을 본다 — 개발 PC(WSL)의 시계가 몇 초 뒤로 뛰면
+    # 뒤에 만든 알림이 앞의 것보다 이른 시각을 받아 차례가 바뀐다(2026-12-13, 로컬 CI 실측).
+    links = {one["link"] for one in shown}
+    assert f"/admin/webhooks?hook={other['id']}" in links
+    assert f"/admin/webhooks?hook={dead['id']}" in links
     assert _attempts(db, dead) == [("failed", services.MAX_ATTEMPTS)] * 2
 
 
