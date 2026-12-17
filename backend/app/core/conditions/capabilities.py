@@ -8,8 +8,9 @@
 
 - **대상 솔버가 정해진 케이스만** 본다(v2 의 `target.solver`). v1 조건과 접어 낸 한 벌은 보지
   않는다 — 솔버는 받는 쪽이 고른다.
-- **막는 것은 둘뿐이다** — 표에 없는 해석 종류, 묶음(구속 · 하중 · 접촉 · 초기조건)에 없는
-  항목 종류. 받는 쪽이 작업을 만들 때 거절할 것을 저장할 때 먼저 말한다.
+- **막는 것은 둘뿐이다** — 표에 없는 해석 종류, 묶음(구속 · 하중 · 접촉 · 초기조건, 다물체의
+  조인트 · 힘 요소 · 구동 · 바디 외력 · 시간 이력)에 없는 항목 종류. 받는 쪽이 작업을 만들 때
+  거절할 것을 저장할 때 먼저 말한다. 구동은 `kind`, 나머지는 `type` 이 항목 종류다.
 - **칸은 막지 않는다** — `fields.<묶음>` 에 없는 칸에 기본값이 아닌 값이 적혀 있으면 「받는
   쪽이 읽지 않음」 알림이다(SimEngBay, 2026-11-27). 묶음이 `fields` 에 없으면 그 묶음의 칸은
   거르지 않는다. 항목의 `note`(조건부로 거절되거나 달리 풀리는 것)도 알림이다.
@@ -42,6 +43,19 @@ from app.core.conditions.loads import (
     Load,
 )
 from app.core.conditions.materials import MATERIAL_MODELS
+from app.core.conditions.mechanism import (
+    BODY_LOAD_LABELS,
+    DRIVER_LABELS,
+    FORCE_ELEMENT_LABELS,
+    HISTORY_LABELS,
+    JOINT_LABELS,
+    SHARED_FIELDS,
+    BodyLoad,
+    Driver,
+    ForceElement,
+    History,
+    Joint,
+)
 from app.core.conditions.registry import ANALYSES
 from app.core.conditions.steps import RESULT_CHANGING
 
@@ -74,6 +88,12 @@ class AnalysisTable(_Loose):
     loads: list[Item] | None = None
     contacts: list[Item] | None = None
     initial: list[Item] | None = None
+    # 다물체(③) — 구조 해석의 표에는 없다(없으면 거르지 않는다).
+    joints: list[Item] | None = None
+    force_elements: list[Item] | None = None
+    drivers: list[Item] | None = None
+    body_loads: list[Item] | None = None
+    histories: list[Item] | None = None
     fields: dict[str, list[Item]] = Field(default_factory=dict)
     materials: list[Item] | None = None
 
@@ -122,13 +142,22 @@ def table_for(tables: list[Table] | None, solver: str) -> Table | None:
     return next((one for one in tables or [] if one.solver == solver), None)
 
 
-#: 묶음 → (종류 이름표, 모델). 접촉은 공유 칸이라 케이스마다 그 케이스의 해석으로 본다.
-_GROUPS: tuple[tuple[str, dict[str, str], type[BaseModel]], ...] = (
-    ("constraints", CONSTRAINT_LABELS, Constraint),
-    ("loads", LOAD_LABELS, Load),
-    ("contacts", CONTACT_LABELS, Contact),
-    ("initial", INITIAL_LABELS, Initial),
+#: 묶음 → (종류 이름표, 모델, 항목 종류의 칸). 접촉 · 조인트 · 힘 요소는 공유 칸이라 케이스마다
+#: 그 케이스의 해석으로 본다.
+_GROUPS: tuple[tuple[str, dict[str, str], type[BaseModel], str], ...] = (
+    ("constraints", CONSTRAINT_LABELS, Constraint, "type"),
+    ("loads", LOAD_LABELS, Load, "type"),
+    ("contacts", CONTACT_LABELS, Contact, "type"),
+    ("initial", INITIAL_LABELS, Initial, "type"),
+    ("joints", JOINT_LABELS, Joint, "type"),
+    ("force_elements", FORCE_ELEMENT_LABELS, ForceElement, "type"),
+    ("drivers", DRIVER_LABELS, Driver, "kind"),
+    ("body_loads", BODY_LOAD_LABELS, BodyLoad, "type"),
+    ("histories", HISTORY_LABELS, History, "type"),
 )
+
+#: 공유 칸 — 막을 때 어느 케이스에서 걸렸는지 붙인다.
+_SHARED = frozenset({"contacts", *SHARED_FIELDS})
 
 #: CompCore 쪽에만 있는 칸 — 받는 쪽에 가지 않으므로 `fields` 로 거르지 않는다.
 _COMPCORE_ONLY: dict[str, frozenset[str]] = {"loads": frozenset({"curve"})}
@@ -168,8 +197,9 @@ def _title(model: type[BaseModel], name: str) -> str:
     return model.model_fields[name].title or name
 
 
-def _where(labels: dict[str, str], item: Any) -> str:
-    what = labels.get(item.type, item.type)
+def _where(labels: dict[str, str], item: Any, key: str = "type") -> str:
+    kind = getattr(item, key)
+    what = labels.get(kind, kind)
     name = getattr(item, "name", "")
     return f"{what} ‘{name}’" if name else what
 
@@ -195,7 +225,7 @@ def findings(view: Conditions, table: Table) -> list[Finding]:
         ]
     refused: list[Finding] = []
     noted: list[Finding] = []
-    for group, labels, _ in _GROUPS:
+    for group, labels, _, key in _GROUPS:
         listed = caps.listed(group)
         if listed is None:
             continue
@@ -203,20 +233,21 @@ def findings(view: Conditions, table: Table) -> list[Finding]:
         seen: dict[str, list[int]] = {}
         items = getattr(view, group)
         for index, item in enumerate(items):
-            if item.type not in by_name:
+            kind_of = getattr(item, key)
+            if kind_of not in by_name:
                 refused.append(
                     Finding(
                         "warn",
                         f"{group}[{index}]",
-                        _where(labels, item),
+                        _where(labels, item, key),
                         f"대상 솔버 ‘{solver}’의 {registered.label} 해석에서 받지 않습니다"
                         "(해석 쪽 능력표). 대상 솔버를 바꾸거나 이 항목을 삭제하십시오.",
                         group,
                         index,
                     )
                 )
-            elif by_name[item.type].note:
-                seen.setdefault(item.type, []).append(index)
+            elif by_name[kind_of].note:
+                seen.setdefault(kind_of, []).append(index)
         # 안내는 종류마다 한 줄 — 같은 종류의 하중 여럿에 같은 글을 거듭 달지 않는다.
         for type_, indexes in seen.items():
             names = [getattr(items[one], "name", "") for one in indexes]
@@ -240,8 +271,11 @@ def _materials(
     view: Conditions, caps: AnalysisTable, solver: str, label: str
 ) -> list[Finding]:
     """재료 모델 — 정적에서만 거른다(받는 쪽은 소성을 정적에서만 읽고, 모드 해석은 탄성으로
-    푼다 — SimEngBay 2026-11-27). 파트에 붙은 재료만 본다."""
+    푼다 — SimEngBay 2026-11-27). 파트에 붙은 재료만 본다. 다물체는 보지 않는다 — 강체는
+    물성의 밀도만 쓰므로 「탄성 값으로 풉니다」 가 맞지 않는다(SimEngBay, 2026-12-18)."""
     out: list[Finding] = []
+    if view.analysis.type == "multibody":
+        return out
     for index, one in enumerate(view.materials):
         if not one.apply_to or one.model == "linear_elastic":
             continue
@@ -314,7 +348,7 @@ def _unread_fields(view: Conditions, caps: AnalysisTable, solver: str) -> list[F
                     group="analysis",
                 )
             )
-    for group, labels, model in _GROUPS:
+    for group, labels, model, key in _GROUPS:
         read = caps.fields.get(group)
         if read is None:
             continue
@@ -328,7 +362,7 @@ def _unread_fields(view: Conditions, caps: AnalysisTable, solver: str) -> list[F
                 and not info.is_required()
                 and getattr(item, name) != info.get_default(call_default_factory=True)
             ]
-            where = _where(labels, item)
+            where = _where(labels, item, key)
             stopped = [f"‘{_title(model, one)}’" for one in unread if one in changing]
             if stopped:
                 text = (
@@ -363,14 +397,14 @@ def _unread_fields(view: Conditions, caps: AnalysisTable, solver: str) -> list[F
 
 
 def check(view: Conditions, table: Table, case: str = "") -> None:
-    """막을 것이 있으면 첫 것을 말한다 — 저장 · 내보내기(`model.parse`). 접촉은 공유 칸이라
-    어느 케이스에서 걸렸는지 붙인다."""
+    """막을 것이 있으면 첫 것을 말한다 — 저장 · 내보내기(`model.parse`). 접촉 · 조인트 · 힘
+    요소는 공유 칸이라 어느 케이스에서 걸렸는지 붙인다."""
     for one in findings(view, table):
         if one.level != "warn":
             continue
         if one.error:
             raise ConditionError(one.error)
-        scope = f"케이스 ‘{case}’에서 " if case and one.group == "contacts" else ""
+        scope = f"케이스 ‘{case}’에서 " if case and one.group in _SHARED else ""
         subject = "" if one.group == "analysis" else f"{one.where}은(는) "
         raise ConditionError(f"{one.at}: {scope}{subject}{one.text}")
 

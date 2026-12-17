@@ -65,6 +65,11 @@ _GROUP_LABELS = {
     "contacts": "접촉",
     "initial": "초기조건",
     "materials": "재료",
+    "joints": "조인트",
+    "force_elements": "힘 요소",
+    "drivers": "구동",
+    "body_loads": "바디 외력",
+    "histories": "시간 이력",
 }
 
 

@@ -458,3 +458,190 @@ def test_v038_의_calculix_모멘트는_큰_회전을_알린다() -> None:
     got = _notes(_static("calculix", moment, large_deflection=True), tables)
     assert any("약 40° 넘게 돌면" in one["text"] for one in got if one["level"] == "info")
     assert not any("40°" in one["text"] for one in _notes(_static("ansys", moment), tables))
+
+
+# ── 다물체(③) — 기구 다섯 묶음도 거른다 ──────────────────────────────────────────
+
+#: SimEngBay 가 실을 Exudyn 1차 표(그쪽 설계 초안 4.1, 2026-12-18) — 회전 · 미끄럼 조인트,
+#: 각속도 구동, 중력, 이력 셋만 받는다(힘 요소 · 바디 외력은 뒤 단계).
+EXUDYN_RAW: dict[str, Any] = {
+    "receiver": "simengbay",
+    "solver": "exudyn",
+    "version": "1.14.6",
+    "receiver_version": "v0.42.0",
+    "contract": [1, 2],
+    "analyses": {
+        "multibody": {
+            "constraints": [],
+            "contacts": [],
+            "loads": ["standard_earth_gravity"],
+            "initial": ["velocity"],
+            "fields": {"analysis": ["end_time", "output_count", "max_time_step"]},
+            "materials": ["linear_elastic"],
+            "joints": ["revolute", "translational"],
+            "force_elements": [],
+            "drivers": ["angular_velocity"],
+            "body_loads": [],
+            "histories": ["joint_reaction", "driver_effort", "body_motion"],
+        }
+    },
+}
+EXUDYN = read([EXUDYN_RAW])
+CRANK = ["크랭크", "링크"]
+
+
+def _mechanism(solver: str = "exudyn", **case: Any) -> dict[str, Any]:
+    made = {
+        "schema_version": 2,
+        "units": {"system": "mm_n_tonne"},
+        "materials": [
+            {
+                "ref": {"source": "matnexus", "code": "S", "name": "강"},
+                "apply_to": ["전체"],
+                "payload": {"density": 7850.0, "density_unit": "kg/m3"},
+            }
+        ],
+        "coordinate_systems": [
+            {"name": "축A", "origin": [0, 0, 0]},
+            {"name": "핀B", "origin": [40, 0, 0]},
+            {"name": "끝", "origin": [160, 0, 0]},
+        ],
+        "joints": [
+            {
+                "name": "크랭크 축",
+                "type": "revolute",
+                "base": "ground",
+                "action": "크랭크",
+                "cs": "축A",
+            },
+            {
+                "name": "크랭크-링크",
+                "type": "revolute",
+                "base": "크랭크",
+                "action": "링크",
+                "cs": "핀B",
+            },
+        ],
+        "cases": [
+            {
+                "name": "돌리기",
+                "target": {"solver": solver},
+                "analysis": {"type": "multibody", "end_time": 2},
+                "loads": [{"name": "중력", "type": "standard_earth_gravity"}],
+                "drivers": [
+                    {
+                        "name": "모터",
+                        "joint": "크랭크 축",
+                        "kind": "angular_velocity",
+                        "value": 6.28,
+                    }
+                ],
+                "histories": [{"type": "joint_reaction", "joint": "크랭크-링크"}],
+                **case,
+            }
+        ],
+    }
+    return deepcopy(made)
+
+
+def test_다물체는_조인트_구동_힘_요소_바디_외력을_표로_거른다() -> None:
+    parse(_mechanism(), CRANK, [], capabilities=EXUDYN)
+    assert [one for one in _notes(_mechanism(), EXUDYN) if one["level"] == "warn"] == []
+
+    # 공유 칸(조인트 · 힘 요소)은 어느 케이스에서 걸렸는지 붙인다.
+    ball = _mechanism()
+    ball["joints"].append(
+        {"name": "공", "type": "spherical", "base": "ground", "action": "링크", "cs": "끝"}
+    )
+    with pytest.raises(
+        ConditionError,
+        match=r"^joints\[2\]: 케이스 ‘돌리기’에서 구면 ‘공’은\(는\) 대상 솔버 ‘exudyn’의 ",
+    ):
+        parse(ball, CRANK, [], capabilities=EXUDYN)
+    spring = _mechanism()
+    spring["force_elements"] = [
+        {
+            "name": "복귀 스프링",
+            "type": "spring_damper",
+            "base": "ground",
+            "action": "링크",
+            "base_at": "축A",
+            "action_at": "끝",
+            "stiffness": 5,
+        }
+    ]
+    with pytest.raises(
+        ConditionError,
+        match=r"^force_elements\[0\]: 케이스 ‘돌리기’에서 스프링-댐퍼 ‘복귀 스프링’은\(는\)",
+    ):
+        parse(spring, CRANK, [], capabilities=EXUDYN)
+
+    # 케이스 칸은 그 케이스 자리로 — 구동은 `kind` 가 항목 종류다.
+    angle = _mechanism()
+    angle["cases"][0]["drivers"].append(
+        {"name": "기울임", "joint": "크랭크-링크", "kind": "angle", "value": 10}
+    )
+    with pytest.raises(
+        ConditionError,
+        match=r"^cases\[0\]\.drivers\[1\]: 회전각 ‘기울임’은\(는\) 대상 솔버 ‘exudyn’의 ",
+    ):
+        parse(angle, CRANK, [], capabilities=EXUDYN)
+    push = _mechanism(
+        body_loads=[
+            {
+                "name": "누름",
+                "type": "force",
+                "body": "링크",
+                "cs": "끝",
+                "magnitude": 200,
+                "direction": [0, 0, -1],
+            }
+        ]
+    )
+    with pytest.raises(
+        ConditionError, match=r"^cases\[0\]\.body_loads\[0\]: 바디 외력 ‘누름’은\(는\)"
+    ):
+        parse(push, CRANK, [], capabilities=EXUDYN)
+
+    # 준비 점검은 저장보다 먼저 그 항목의 창을 여는 자리와 함께 보인다.
+    (warn,) = [one for one in _notes(ball, EXUDYN) if one["level"] == "warn"]
+    assert (warn["where"], warn["open"]) == (
+        "구면 ‘공’",
+        {"kind": "item", "group": "joints", "index": 2},
+    )
+
+
+def test_기구_묶음이_없는_표는_기구_항목을_거르지_않는다() -> None:
+    # 묶음이 없으면(구조 해석의 표 · 기구 묶음을 싣기 전의 판) 거르지 않는다 — 받는 쪽이
+    # 작업을 만들 때 거절한다. 빈 배열은 「아무것도 받지 않음」 이라 다르다.
+    loose = deepcopy(EXUDYN_RAW)
+    for group in ("joints", "force_elements", "drivers", "body_loads", "histories"):
+        del loose["analyses"]["multibody"][group]
+    ball = _mechanism()
+    ball["joints"].append(
+        {"name": "공", "type": "spherical", "base": "ground", "action": "링크", "cs": "끝"}
+    )
+    parse(ball, CRANK, [], capabilities=read([loose]))
+
+
+def test_다물체의_소성_재료는_탄성_알림을_달지_않는다() -> None:
+    # 강체는 물성의 밀도만 쓴다 — 「탄성 값으로 풉니다」 는 맞지 않는다(SimEngBay, 2026-12-18).
+    raw = _mechanism()
+    raw["materials"][0] |= {
+        "model": "multilinear_isotropic",
+        "plastic": {"table": [[0, 250], [0.01, 270], [0.05, 300]]},
+    }
+    parse(raw, CRANK, [], capabilities=EXUDYN)
+    assert not any("탄성 값으로" in one["text"] for one in _notes(raw, EXUDYN))
+
+
+def test_능력표_바뀜_알림은_기구_묶음을_이름으로_말한다() -> None:
+    from app.core.conditions.registry import ANALYSES
+    from app.modules.server.capabilities_store import changes
+
+    wider = deepcopy(EXUDYN_RAW)
+    wider["analyses"]["multibody"]["joints"].append("spherical")
+    label = ANALYSES["multibody"].label
+    assert changes([EXUDYN_RAW], [wider]) == [f"exudyn · {label} · 조인트 spherical 열림"]
+    # 솔버가 통째로 열리면 그 한 줄이 말한다.
+    assert changes(RAW, [*RAW, EXUDYN_RAW]) == ["솔버 exudyn 열림"]

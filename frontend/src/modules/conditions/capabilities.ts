@@ -20,7 +20,7 @@ export interface SolverOption {
 }
 
 /** 사람이 읽는 솔버 이름 — 모르는 이름은 그대로. */
-const SOLVER_LABELS: Record<string, string> = { calculix: 'CalculiX', ansys: 'Ansys' }
+const SOLVER_LABELS: Record<string, string> = { calculix: 'CalculiX', ansys: 'Ansys', exudyn: 'Exudyn' }
 
 /** 능력표가 오기 전(받은 적이 없을 때)의 목록 — 받는 쪽이 지금 받는 둘(SimEngBay, 2026-11-26). */
 const FALLBACK = ['calculix', 'ansys']

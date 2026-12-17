@@ -8,6 +8,10 @@ test('대상 솔버 — 비움 다음에 능력표의 솔버, 판이 있으면 �
   ])
 })
 
+test('다물체 해석기 Exudyn 도 사람이 읽는 이름으로 — 판은 함께', () => {
+  expect(solverOptions([{ solver: 'exudyn', version: '1.14.6' }]).at(-1)).toEqual({ key: 'exudyn', label: 'Exudyn 1.14.6' })
+})
+
 test('능력표를 받은 적이 없으면 아는 둘을 보인다', () => {
   expect(solverOptions(null).map((one) => one.key)).toEqual(['', 'calculix', 'ansys'])
 })

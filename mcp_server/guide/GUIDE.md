@@ -574,10 +574,14 @@ DB 에(`save_test_preset`) 둔다 — 같은 모양이다. 프리셋은 시편 �
    - 케이스: `drivers`(`{name, joint, kind: angle|angular_velocity|angular_acceleration|displacement|velocity|acceleration,
      value, unit, curve}` — 회전은 `unit` 으로 deg · rad · rpm …, 미끄럼은 mm · mm/s · mm/s² 로 적고 `unit` 을 비운다. 값 =
      `value` × 시간 곡선(`curves` 의 `x: "time"` 배율, 0 s 에서 시작). 정지에서 속도를 바로 걸지 말고 0 에서 올리는 곡선을
-     준다), `body_loads`(`{name, type: force|torque, body, cs, magnitude, direction, curve}` — 그 좌표계 원점에),
-     `histories`(`{type: joint_reaction, joint}` · `{type: driver_effort, driver}` · `{type: body_motion, body, at}`).
+     준다), `body_loads`(`{name, type: force|torque, body, cs, magnitude, direction, curve}` — 그 좌표계 원점에, 방향은 처음
+     자세로 고정되어 파트를 따라 돌지 않는다), `histories`(`{type: joint_reaction, joint}` — `base` 에 붙어 도는 조인트
+     좌표계 성분 · `{type: driver_effort, driver}` · `{type: body_motion, body, at}` — 전역 성분, 각속도 · 각가속도 포함).
+     출력은 `output_count` = N 이면 0 s 를 넣어 N + 1 점이다.
    - 전역 좌표계를 조인트 · 힘 요소의 자리로 쓰지 않는다(거절) — 좌표계를 만든다. 점 파일 `bodies[]` 에 질량 · 무게중심 ·
-     관성(관성 텐서, `mass_units`)이 실린다. 받는 해석기가 아직 없어 DOE 가 막힌다 — 사용자가 따로 요청하지 않으면 쓰지 않는다.
+     관성(관성 텐서, `mass_units`)이 실린다. 받는 해석기는 SimEngBay 의 Exudyn 이고, 능력표에 실리기 전에는 DOE 가 막힌다.
+     Exudyn 1차는 회전 · 미끄럼 조인트와 각속도 구동만 받는다 — 표에 없는 기구 항목은 대상 솔버를 고르면 저장에서 거절된다.
+     사용자가 따로 요청하지 않으면 쓰지 않는다.
 
 ### 조건을 실어 DOE 로 — 끝에서 끝까지
 
