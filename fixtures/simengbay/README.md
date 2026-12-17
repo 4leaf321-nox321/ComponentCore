@@ -514,8 +514,8 @@ SimEngBay 와 정한 재료 칸(`materials[i].model` · `materials[i].plastic`)�
 ## 동역학_* — 다물체 동역학(기구) 셋: 진자 · 슬라이더크랭크 · 비대칭 회전체 (③ 2단계, 2026-11-29)
 
 해석 종류 `multibody` 의 첫 픽스처다. 계약은 [ADR 0014](../../docs/adr/0014-다물체-동역학-조건의-계약을-먼저-정한다.md), 칸은
-[동역학-조건-설계.md](../../docs/동역학-조건-설계.md) 4장. **받는 해석기가 아직 없다** — SimEngBay 능력표에 `multibody` 가
-없어 운영에서는 DOE 를 만들 때 막힌다. 판정은 해석기(Exudyn · Ansys Motion)가 정해지면 그쪽이 푼다. 스위치를 켜고
+[동역학-조건-설계.md](../../docs/동역학-조건-설계.md) 4장. **받는 해석기는 SimEngBay 의 Exudyn(기본) · Ansys Mechanical(대조)**
+(2026-12-18) — 능력표에 `exudyn` 장이 실린 판이 운영에 오르기 전에는 DOE 를 만들 때 막힌다. 판정은 SimEngBay 가 푼다. 스위치를 켜고
 뽑았고(v2 로만 나간다), 대상 솔버는 비웠다.
 
 - **파트**: 모두 SECC(7850 kg/m³) 강체. 조건의 `body_settings` 에 모든 파트의 `behavior: rigid` 가 적힌다(줄이 없는 파트는
@@ -530,8 +530,10 @@ SimEngBay 와 정한 재료 칸(`materials[i].model` · `materials[i].plastic`)�
   `ground`.
 - **구동**: `drivers[]` 의 값 = `value` × 시간 배율(`time_table`, 선형 보간, 0 s 에서 시작, 마지막 점 뒤는 그 배율 그대로).
   회전 구동의 `unit` 은 적힌 그대로다(rpm · deg/s · rad/s …) — 솔버 단위로는 어댑터가 바꾼다.
-- **시간 이력**(`histories[]`): `joint_reaction` 은 조인트가 움직이는 파트(`action`)에 거는 힘 · 모멘트(조인트 좌표계 성분),
-  `driver_effort` 는 구동이 내는 토크 · 힘, `body_motion` 은 그 파트의 좌표계 원점(비우면 무게중심)의 변위 · 속도 · 가속도.
+- **시간 이력**(`histories[]`): `joint_reaction` 은 조인트가 움직이는 파트(`action`)에 거는 힘 · 모멘트(조인트 좌표계 성분 —
+  그 좌표계는 `base` 에 붙어 함께 돈다), `driver_effort` 는 구동이 내는 토크 · 힘, `body_motion` 은 그 파트의 좌표계
+  원점(비우면 무게중심)의 변위 · 속도 · 가속도와 파트의 각속도 · 각가속도(모두 전역 성분). 출력 시각은 `output_count` = N
+  이면 t = k · `end_time` / N(k = 0 … N, 0 s 포함 N + 1 점) — ADR 0014 의 12.
 
 | 폴더 | 무엇 | 판정 |
 | --- | --- | --- |

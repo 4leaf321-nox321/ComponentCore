@@ -15,6 +15,9 @@
 - 단위 — 구동은 `unit` 을 늘 적어 내보낸다(회전은 적힌 deg · rad · rpm 그대로, 미끄럼은
   내보내기 계의 길이 · 속도 · 가속도). 힘 요소 · 바디 외력의 값은 다른 하중처럼 내보내기 계로
   옮기고 이름은 단위계 선언(`units`)에 있다. 회전 강성 · 회전 감쇠는 rad 기준이다.
+- 틀과 시각(ADR 0014 의 12) — 조인트 반력은 `base` 에 붙어 함께 도는 조인트 좌표계 성분,
+  바디 외력은 처음 자세의 방향에 고정(따라 돌지 않는다), 바디 운동은 전역 성분, 출력은
+  `output_count` = N 이면 0 s 를 넣어 N + 1 점.
 """
 
 from __future__ import annotations
@@ -231,7 +234,8 @@ class Driver(Base):
 
 
 class BodyLoad(Base):
-    """바디 외력 · 외부 토크 — 파트 하나의 좌표계 원점에 건다. 방향은 그 좌표계의 성분이다."""
+    """바디 외력 · 외부 토크 — 파트 하나의 좌표계 원점에 건다. 방향은 그 좌표계의 성분이고,
+    처음 자세로 공간에 고정된다(파트를 따라 돌지 않는다 — ADR 0014 의 12)."""
 
     name: str = Field(min_length=1, max_length=60, title="이름")
     type: Literal["force", "torque"] = Field(
@@ -244,7 +248,8 @@ class BodyLoad(Base):
         min_length=1,
         max_length=40,
         title="좌표계",
-        description="원점이 거는 자리이고, 방향은 이 좌표계의 성분입니다.",
+        description="원점이 거는 자리이고 파트와 함께 움직입니다. 방향은 이 좌표계의 처음 "
+        "자세 성분으로 고정되어 파트를 따라 돌지 않습니다.",
     )
     magnitude: Number = Field(
         title="크기", description="힘은 N, 토크는 N·mm입니다(오른손 법칙)."
@@ -268,7 +273,8 @@ class History(Base):
         default="",
         max_length=60,
         title="조인트",
-        description="조인트 반력: 그 조인트의 좌표계 성분(힘, 모멘트)입니다.",
+        description="조인트가 움직이는 파트에 거는 힘 · 모멘트를 조인트 좌표계 성분으로 "
+        "읽습니다. 그 좌표계는 기준 파트에 붙어 함께 돕니다.",
         json_schema_extra=_extra({"only_for": ["joint_reaction"]}),
     )
     driver: str = Field(
@@ -288,7 +294,8 @@ class History(Base):
         default="",
         max_length=40,
         title="좌표계",
-        description="그 원점의 변위 · 속도 · 가속도를 읽습니다. 비워 두면 무게중심입니다.",
+        description="그 원점의 변위 · 속도 · 가속도와 파트의 각속도 · 각가속도를 전역 "
+        "성분으로 읽습니다. 비워 두면 무게중심입니다.",
         json_schema_extra=_extra({"only_for": ["body_motion"]}),
     )
 
