@@ -576,7 +576,8 @@ DB 에(`save_test_preset`) 둔다 — 같은 모양이다. 프리셋은 시편 �
      `value` × 시간 곡선(`curves` 의 `x: "time"` 배율, 0 s 에서 시작). 정지에서 속도를 바로 걸지 말고 0 에서 올리는 곡선을
      준다), `body_loads`(`{name, type: force|torque, body, cs, magnitude, direction, curve}` — 그 좌표계 원점에, 방향은 처음
      자세로 고정되어 파트를 따라 돌지 않는다), `histories`(`{type: joint_reaction, joint}` — `base` 에 붙어 도는 조인트
-     좌표계 성분 · `{type: driver_effort, driver}` · `{type: body_motion, body, at}` — 전역 성분, 각속도 · 각가속도 포함).
+     좌표계 성분, 구동이 걸린 축의 성분은 0 · `{type: driver_effort, driver}` — 구동이 `action` 에 거는 Z 축 토크 · 힘 ·
+     `{type: body_motion, body, at}` — 전역 성분, 각속도 · 각가속도 포함).
      출력은 `output_count` = N 이면 0 s 를 넣어 N + 1 점이다.
    - 전역 좌표계를 조인트 · 힘 요소의 자리로 쓰지 않는다(거절) — 좌표계를 만든다. 점 파일 `bodies[]` 에 질량 · 무게중심 ·
      관성(관성 텐서, `mass_units`)이 실린다. 받는 해석기는 SimEngBay 의 Exudyn 이고, 능력표에 실리기 전에는 DOE 가 막힌다.

@@ -15,9 +15,10 @@
 - 단위 — 구동은 `unit` 을 늘 적어 내보낸다(회전은 적힌 deg · rad · rpm 그대로, 미끄럼은
   내보내기 계의 길이 · 속도 · 가속도). 힘 요소 · 바디 외력의 값은 다른 하중처럼 내보내기 계로
   옮기고 이름은 단위계 선언(`units`)에 있다. 회전 강성 · 회전 감쇠는 rad 기준이다.
-- 틀과 시각(ADR 0014 의 12) — 조인트 반력은 `base` 에 붙어 함께 도는 조인트 좌표계 성분,
-  바디 외력은 처음 자세의 방향에 고정(따라 돌지 않는다), 바디 운동은 전역 성분, 출력은
-  `output_count` = N 이면 0 s 를 넣어 N + 1 점.
+- 틀과 시각(ADR 0014 의 12) — 조인트 반력은 `base` 에 붙어 함께 도는 조인트 좌표계 성분
+  (구동이 걸린 축의 성분은 0 — 그 값은 구동 힘 · 토크로만 낸다), 바디 외력은 처음 자세의
+  방향에 고정(따라 돌지 않는다), 바디 운동은 전역 성분, 출력은 `output_count` = N 이면 0 s 를
+  넣어 N + 1 점.
 """
 
 from __future__ import annotations
@@ -274,14 +275,15 @@ class History(Base):
         max_length=60,
         title="조인트",
         description="조인트가 움직이는 파트에 거는 힘 · 모멘트를 조인트 좌표계 성분으로 "
-        "읽습니다. 그 좌표계는 기준 파트에 붙어 함께 돕니다.",
+        "읽습니다. 그 좌표계는 기준 파트에 붙어 함께 돕니다. 구동이 걸린 축의 성분은 0이고 "
+        "그 값은 구동 힘 · 토크 이력에 나옵니다.",
         json_schema_extra=_extra({"only_for": ["joint_reaction"]}),
     )
     driver: str = Field(
         default="",
         max_length=60,
         title="구동",
-        description="구동이 내는 토크 또는 힘입니다.",
+        description="구동이 움직이는 파트에 거는 토크 또는 힘(조인트 Z 축 성분)입니다.",
         json_schema_extra=_extra({"only_for": ["driver_effort"]}),
     )
     body: str = Field(

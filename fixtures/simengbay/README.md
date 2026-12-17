@@ -531,7 +531,8 @@ SimEngBay 와 정한 재료 칸(`materials[i].model` · `materials[i].plastic`)�
 - **구동**: `drivers[]` 의 값 = `value` × 시간 배율(`time_table`, 선형 보간, 0 s 에서 시작, 마지막 점 뒤는 그 배율 그대로).
   회전 구동의 `unit` 은 적힌 그대로다(rpm · deg/s · rad/s …) — 솔버 단위로는 어댑터가 바꾼다.
 - **시간 이력**(`histories[]`): `joint_reaction` 은 조인트가 움직이는 파트(`action`)에 거는 힘 · 모멘트(조인트 좌표계 성분 —
-  그 좌표계는 `base` 에 붙어 함께 돈다), `driver_effort` 는 구동이 내는 토크 · 힘, `body_motion` 은 그 파트의 좌표계
+  그 좌표계는 `base` 에 붙어 함께 돈다. 구동이 걸린 축의 성분은 0), `driver_effort` 는 구동이 `action` 에 거는 Z 축
+  토크 · 힘, `body_motion` 은 그 파트의 좌표계
   원점(비우면 무게중심)의 변위 · 속도 · 가속도와 파트의 각속도 · 각가속도(모두 전역 성분). 출력 시각은 `output_count` = N
   이면 t = k · `end_time` / N(k = 0 … N, 0 s 포함 N + 1 점) — ADR 0014 의 12.
 
@@ -556,7 +557,8 @@ SimEngBay 와 정한 재료 칸(`materials[i].model` · `materials[i].plastic`)�
   ω = 10 rad/s 에서 조인트가 회전체에 거는 모멘트는 몸에 붙은 축으로 ω × (I_O ω) = (−T_O,yz ω², T_O,xz ω², 0) = **(0, −11.186,
   0) N·mm** — 팔의 원심력이 +Y 로 넘기려는 것을 조인트가 막는다. 조인트 좌표계(바닥에 붙음)로는 θ(t) = 2.5 + 10 (t − 0.5)
   rad(t ≥ 0.5 s)에서 **M = (11.186 sin θ, −11.186 cos θ, 0) N·mm**, 힘은 F = −m ω² x̄ (cos θ, sin θ, 0) = **0.11775 N** 의 구심력.
-  0.6 s 뒤에서 1 % 안. 부호를 뒤집어 읽으면 M 의 부호가 바뀐다 — 가속 중에는 각가속도 항(T_O,xz α · T_O,yz α · T_O,zz α)이 더해진다.
+  0.6 s 뒤에서 1 % 안. 부호를 뒤집어 읽으면 M 의 부호가 바뀐다 — 가속 중에는 각가속도 항(T_O,xz α · T_O,yz α)이 더해진다. Z 의 T_O,zz α 는 구동 토크(`driver_effort`)로 나오고 반력의 Z 는
+  늘 0 이다(ADR 0014 의 12).
 
 ## 기준정보_태그_적용모델 — 이은 기준정보가 실린 DOE (`study.json` 의 `ontology`)
 
