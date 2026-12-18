@@ -531,10 +531,10 @@ SimEngBay 와 정한 재료 칸(`materials[i].model` · `materials[i].plastic`)�
 - **구동**: `drivers[]` 의 값 = `value` × 시간 배율(`time_table`, 선형 보간, 0 s 에서 시작, 마지막 점 뒤는 그 배율 그대로).
   회전 구동의 `unit` 은 적힌 그대로다(rpm · deg/s · rad/s …) — 솔버 단위로는 어댑터가 바꾼다.
 - **시간 이력**(`histories[]`): `joint_reaction` 은 조인트가 움직이는 파트(`action`)에 거는 힘 · 모멘트(조인트 좌표계 성분 —
-  그 좌표계는 `base` 에 붙어 함께 돈다. 구동이 걸린 축의 성분은 0), `driver_effort` 는 구동이 `action` 에 거는 Z 축
-  토크 · 힘, `body_motion` 은 그 파트의 좌표계
-  원점(비우면 무게중심)의 변위 · 속도 · 가속도와 파트의 각속도 · 각가속도(모두 전역 성분). 출력 시각은 `output_count` = N
-  이면 t = k · `end_time` / N(k = 0 … N, 0 s 포함 N + 1 점) — ADR 0014 의 12.
+  그 좌표계는 `base` 에 붙어 함께 돈다. 구동이 걸린 축의 성분은 0, 미끄럼 · 원통의 모멘트는 `action` 쪽 조인트 점 둘레),
+  `driver_effort` 는 구동이 `action` 에 거는 Z 축 토크 · 힘, `body_motion` 은 그 파트의 좌표계 원점(비우면 무게중심)의
+  변위 · 속도 · 가속도와 파트의 각속도 · 각가속도(모두 전역 성분). 출력 시각은 `output_count` = N 이면 t = k · `end_time` / N
+  (k = 0 … N, 0 s 포함 N + 1 점) — ADR 0014 의 12. 구동 · 힘 요소 · 처음 속도의 뜻은 ADR 0014 의 13.
 
 | 폴더 | 무엇 | 판정 |
 | --- | --- | --- |

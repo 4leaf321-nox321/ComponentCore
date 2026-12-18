@@ -245,7 +245,8 @@ def check_mechanism(
             )
         driven[(moved.name, turning)] = driver.name
         _check_driver_unit(where, label, driver)
-        _check_time(where, label, driver, view)
+        table = _check_time(where, label, driver, view)
+        check_start(where, label, driver.kind, driver.value, driver.unit, table)
     for index, load in enumerate(view.body_loads):
         where = f"body_loads[{index}]"
         label = f"{BODY_LOAD_LABELS[load.type]} ‘{load.name}’"
@@ -405,9 +406,11 @@ def _check_driver_unit(where: str, label: str, driver: Driver) -> None:
         )
 
 
-def _check_time(where: str, label: str, item: Driver | BodyLoad, view: Conditions) -> None:
+def _check_time(
+    where: str, label: str, item: Driver | BodyLoad, view: Conditions
+) -> list[list[Any]]:
     """시간 배율 — 표나 곡선 하나. 0초에서 시작해 시간이 커지는 순서(곡선이면 시간 축 · 선형
-    보간 · 단위 없는 배율)."""
+    보간 · 단위 없는 배율). 그 표를 돌려준다(비었으면 늘 1 — `check_start`)."""
     if item.curve and item.time_table:
         raise ConditionError(
             f"{where}: {label}에 시간별 배율 표와 곡선을 함께 적을 수 없습니다. 하나만 "
@@ -429,8 +432,36 @@ def _check_time(where: str, label: str, item: Driver | BodyLoad, view: Condition
         table = table_of(curve)
         what = f"{where}: {label}의 곡선 ‘{curve.name}’(배율 곱)"
     if not table:
-        return
+        return table
     _check_table(what, table, low=None, signed=True, axis="시간")
     first = table[0][0]
     if not isinstance(first, str) and first != 0:
         raise ConditionError(f"{what}은(는) 0초에서 시작해야 합니다(지금 {float(first):g}초).")
+    return table
+
+
+#: 자리 구동 — 값이 처음 자세에서 잰 자리다(ADR 0014 의 13).
+POSITION_KINDS = ("angle", "displacement")
+
+
+def check_start(
+    where: str, label: str, kind: str, value: Any, unit: str, table: list[list[Any]]
+) -> None:
+    """**자리 구동은 0초에 0이다**(ADR 0014 의 13, SimEngBay 의 물음 Q2). 회전각 · 변위는 처음
+    자세에서 잰 값이라 값 x 배율(0초)이 0이 아니면 처음 자세와 어긋나 첫 걸음에서 튄다 — 받는
+    쪽이 처음 자세를 다시 맞출 수는 없다. 표가 비면 배율은 늘 1이다. 식이 남아 있으면(저장할
+    때) 넘어가고, 풀린 뒤(`model.resolve` — 다물체 구동을 채운 뒤) 다시 본다."""
+    if kind not in POSITION_KINDS:
+        return
+    scale = table[0][1] if table else 1
+    if isinstance(value, str) or isinstance(scale, str):
+        return
+    start = float(value) * float(scale)
+    if start == 0:
+        return
+    shown = f"{start:g} {unit}".rstrip()
+    raise ConditionError(
+        f"{where}: {label}의 0초 값이 {shown}입니다. 회전각 · 변위 구동은 처음 자세에서 잰 "
+        "값이라 0초에 0이어야 합니다. 시간별 배율이 0에서 시작하게 하십시오"
+        "(예: [[0, 0], [1, 1]])."
+    )

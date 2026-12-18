@@ -579,7 +579,13 @@ def test_다물체는_조인트_구동_힘_요소_바디_외력을_표로_거른
     # 케이스 칸은 그 케이스 자리로 — 구동은 `kind` 가 항목 종류다.
     angle = _mechanism()
     angle["cases"][0]["drivers"].append(
-        {"name": "기울임", "joint": "크랭크-링크", "kind": "angle", "value": 10}
+        {
+            "name": "기울임",
+            "joint": "크랭크-링크",
+            "kind": "angle",
+            "value": 10,
+            "time_table": [[0, 0], [1, 1]],
+        }
     )
     with pytest.raises(
         ConditionError,

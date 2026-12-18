@@ -187,7 +187,13 @@ def test_원통_조인트는_회전과_미끄럼을_하나씩_구동한다() -> 
     raw["joints"][0]["type"] = "cylindrical"
     raw["cases"][0]["drivers"] = [
         MOTOR,
-        {"name": "밀기", "joint": "크랭크 축", "kind": "displacement", "value": 5},
+        {
+            "name": "밀기",
+            "joint": "크랭크 축",
+            "kind": "displacement",
+            "value": 5,
+            "curve": "올리기",
+        },
     ]
     parse(raw, PARTS, [])
     raw["cases"][0]["drivers"].append(
@@ -354,6 +360,43 @@ def test_미끄럼_구동의_값은_입력_계로_적는다() -> None:
         parse(raw, PARTS, [])
     raw["cases"][0]["drivers"][-1]["unit"] = "mm/s"
     parse(raw, PARTS, [])
+
+
+def test_자리_구동은_0초에_0이다() -> None:
+    """회전각 · 변위 구동은 처음 자세에서 잰 값이다(ADR 0014 의 12) — 값 x 배율(0초)이 0이
+    아니면 처음 자세와 어긋나 첫 걸음에서 튄다. 표가 비면 배율은 늘 1이라 값이 0이 아니면
+    막힌다. 식은 풀린 뒤(내보낼 때) 다시 본다."""
+    raw = _mechanism()
+    tilt = {"name": "기울임", "joint": "크랭크-링크", "kind": "angle", "value": 30}
+    raw["cases"][0]["drivers"].append(tilt)
+    with pytest.raises(
+        ConditionError,
+        match=r"^cases\[0\]\.drivers\[1\]: 회전각 구동 ‘기울임’의 0초 값이 30입니다\. "
+        r"회전각 · 변위 구동은 처음 자세에서 잰 값이라 0초에 0이어야 합니다",
+    ):
+        parse(raw, PARTS, [])
+    tilt.update(unit="rad", time_table=[[0, 0.5], [1, 1]])
+    with pytest.raises(ConditionError, match=r"0초 값이 15 rad입니다"):
+        parse(raw, PARTS, [])
+    tilt["time_table"] = [[0, 0], [1, 1]]
+    parse(raw, PARTS, [])
+    # 0 이면 표 없이도 된다 — 처음 자세에 묶어 둔다.
+    tilt.update(value=0, time_table=[])
+    parse(raw, PARTS, [])
+    # 속도 · 가속도 구동은 처음 자세에서 적분한다 — 0초 값이 있어도 막지 않는다(출발 충격은
+    # 해석 쪽이 알린다).
+    tilt.update(kind="angular_acceleration", value=4, unit="")
+    parse(raw, PARTS, [])
+
+    # 식은 설계점마다 풀린다 — 저장은 지나고, 풀린 값이 0이 아니면 내보내기에서 막는다.
+    raw["cases"][0]["drivers"][1] = {**tilt, "kind": "angle", "value": "=회전수 / 6"}
+    parse(raw, PARTS, [])
+    with pytest.raises(
+        ConditionError,
+        match=r"^cases\[0\]\.drivers\[1\]: 회전각 구동 ‘기울임’의 0초 값이 10 deg입니다",
+    ):
+        resolve(raw, {"회전수": 60}, cases=True)
+    resolve(raw, {"회전수": 0}, cases=True)
 
 
 def test_해석에서_뺀_파트는_잇지_않는다() -> None:

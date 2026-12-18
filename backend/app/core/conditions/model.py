@@ -60,6 +60,7 @@ from app.core.conditions.loads import (
 from app.core.conditions.materials import Material, _with_converted, check_plastic, plastic_out
 from app.core.conditions.mechanism import CASE_FIELDS as MECHANISM_CASE
 from app.core.conditions.mechanism import (
+    DRIVER_LABELS,
     ROTATION_UNITS,
     BodyLoad,
     Driver,
@@ -620,6 +621,15 @@ def _resolved(
     # 다물체(③)의 칸은 다물체만 싣는다 — 다른 한 벌은 지금과 바이트로 같다.
     if kind == "multibody":
         out["drivers"] = [_filled_driver(one, target) for one in out.get("drivers", [])]
+        for index, one in enumerate(out["drivers"]):
+            multibody.check_start(
+                f"drivers[{index}]",
+                f"{DRIVER_LABELS[one['kind']]} 구동 ‘{one.get('name', '')}’",
+                one["kind"],
+                one.get("value"),
+                one["unit"],
+                one.get("time_table") or [],
+            )
     else:
         for key in (*MECHANISM_SHARED, *MECHANISM_CASE):
             out.pop(key, None)

@@ -16,9 +16,12 @@
   내보내기 계의 길이 · 속도 · 가속도). 힘 요소 · 바디 외력의 값은 다른 하중처럼 내보내기 계로
   옮기고 이름은 단위계 선언(`units`)에 있다. 회전 강성 · 회전 감쇠는 rad 기준이다.
 - 틀과 시각(ADR 0014 의 12) — 조인트 반력은 `base` 에 붙어 함께 도는 조인트 좌표계 성분
-  (구동이 걸린 축의 성분은 0 — 그 값은 구동 힘 · 토크로만 낸다), 바디 외력은 처음 자세의
-  방향에 고정(따라 돌지 않는다), 바디 운동은 전역 성분, 출력은 `output_count` = N 이면 0 s 를
-  넣어 N + 1 점.
+  (구동이 걸린 축의 성분은 0 — 그 값은 구동 힘 · 토크로만 낸다. 미끄럼 · 원통의 모멘트는
+  action 쪽 조인트 점 둘레), 바디 외력은 처음 자세의 방향에 고정(따라 돌지 않는다), 바디
+  운동은 전역 성분, 출력은 `output_count` = N 이면 0 s 를 넣어 N + 1 점.
+- 요소의 뜻(ADR 0014 의 13) — 구동의 자리는 처음 자세에서 잰다(회전각 · 변위는 0초에 0),
+  스프링 힘(당김 +) = k(L - L0) + c · dL/dt - 예하중, 부싱의 틀은 기준 파트에 붙고 작은 상대
+  회전이다. 처음 속도와 조인트가 어긋나면 해석 쪽이 투영한다.
 """
 
 from __future__ import annotations
@@ -154,7 +157,8 @@ class ForceElement(Base):
     preload: Number = Field(
         default=0,
         title="예하중",
-        description="자유 길이에서도 걸리는 힘입니다. 양수는 두 끝을 밀어냅니다.",
+        description="자유 길이에서도 걸리는 힘입니다. 양수는 두 끝을 밀어냅니다(힘 = "
+        "강성 x (길이 - 자유 길이) + 감쇠 x 늘어나는 빠르기 - 예하중, 당김이 양수).",
         json_schema_extra=_extra({"only_for": ["spring_damper"], "unit": "N"}),
     )
     # ── 부싱 ──────────────────────────────────────────────────────────────
@@ -162,7 +166,9 @@ class ForceElement(Base):
         default="",
         max_length=40,
         title="좌표계",
-        description="부싱의 자리와 축입니다. 강성 · 감쇠는 이 좌표계의 X · Y · Z 성분입니다.",
+        description="부싱의 자리와 축입니다. 강성 · 감쇠는 이 좌표계의 X · Y · Z 성분이고, "
+        "좌표계는 기준 파트에 붙어 함께 움직입니다. 작은 상대 회전(0.1 rad 안)을 전제로 "
+        "합니다.",
         json_schema_extra=_extra({"only_for": ["bushing"]}),
     )
     # ── 값 — 스프링은 수 하나, 부싱은 X · Y · Z 셋(성분 수는 점검이 말한다 — `multibody`) ──
@@ -223,7 +229,7 @@ class Driver(Base):
         title="시간 곡선",
         description="크기에 곱하는 시간 곡선(배율)입니다. 비워 두면 처음부터 끝까지 같은 "
         "크기입니다. 정지에서 속도를 바로 걸면 첫 순간에 큰 토크가 생기므로 0에서 올리는 "
-        "곡선을 권합니다.",
+        "곡선을 권합니다. 회전각 · 변위는 처음 자세에서 잰 값이라 0초에 0이어야 합니다.",
     )
     time_table: list[list[Number]] = Field(
         default_factory=list,
@@ -255,7 +261,11 @@ class BodyLoad(Base):
     magnitude: Number = Field(
         title="크기", description="힘은 N, 토크는 N·mm입니다(오른손 법칙)."
     )
-    direction: Vector3 = Field(default=(0, 0, 1), title="방향")
+    direction: Vector3 = Field(
+        default=(0, 0, 1),
+        title="방향",
+        description="방향만 봅니다(길이는 무시하고 크기는 ‘크기’입니다).",
+    )
     curve: str = Field(default="", max_length=60, title="시간 곡선")
     time_table: list[list[Number]] = Field(
         default_factory=list,
@@ -276,7 +286,8 @@ class History(Base):
         title="조인트",
         description="조인트가 움직이는 파트에 거는 힘 · 모멘트를 조인트 좌표계 성분으로 "
         "읽습니다. 그 좌표계는 기준 파트에 붙어 함께 돕니다. 구동이 걸린 축의 성분은 0이고 "
-        "그 값은 구동 힘 · 토크 이력에 나옵니다.",
+        "그 값은 구동 힘 · 토크 이력에 나옵니다. 미끄럼 · 원통 조인트의 모멘트는 움직이는 "
+        "파트 쪽 조인트 점 둘레입니다.",
         json_schema_extra=_extra({"only_for": ["joint_reaction"]}),
     )
     driver: str = Field(
