@@ -1922,6 +1922,349 @@ ROTOR: dict[str, Any] = {
 }  # fmt: skip
 
 
+#: ③ M-4 — **나머지 칸의 기구 열**(SimEngBay 의 부탁 Q9, 2026-12-18 · ADR 0014 의 12 · 13).
+#: 항목마다 손셈이 서는 가장 작은 기구다. 모두 SECC 강체, mm · N · t, 설계 하나. 판정은 README
+#: 「다물체 — 나머지 칸」.
+_G_DOWN = {"name": "중력", "type": "standard_earth_gravity", "direction": [0, -1, 0]}
+
+
+def _mb(name: str, nodes: list[dict[str, Any]], **conditions: Any) -> dict[str, Any]:
+    return {
+        "name": name,
+        "recipe": {"params": {}, "nodes": nodes},
+        "factors": [],
+        "conditions": {
+            "schema_version": 2,
+            "units": {"system": "mm_n_tonne"},
+            "materials": _SECC_ALL,
+            **conditions,
+        },
+    }
+
+
+def _case(name: str, end: float, count: int, step: float, **fields: Any) -> dict[str, Any]:
+    analysis = {**_MB_ANALYSIS, "end_time": end, "output_count": count, "max_time_step": step}
+    return {"name": name, "analysis": analysis, **fields}
+
+
+#: 매단 막대(20 x 200 x 10, 길이 방향 -Y) — 끝 ⌀8 구멍(원점, 관통 Z)이 피벗. ① 진자와 같고
+#: 기울이지 않는다.
+_HANGING_BAR: list[dict[str, Any]] = [
+    {"id": "막대_원형", "op": "box", "length": 20, "width": 200, "height": 10,
+     "at": [0, -90, 5]},
+    {"id": "막대", "op": "hole", "target": "막대_원형", "at": [[0, 0]], "diameter": 8},
+    {"id": "진자", "op": "group", "targets": ["막대"]},
+]  # fmt: skip
+_PIVOT_HOLE = [_face("피벗 구멍", {"kind": "cylinder", "radius": 4})]
+_PIVOT = [{"name": "피벗", "on": "피벗 구멍"}]
+_PIVOT_JOINT = [
+    {"name": "피벗", "type": "revolute", "base": "ground", "action": "막대", "cs": "피벗"}
+]
+
+#: ④ **고정 외팔** — 막대(200 x 20 x 10, +X)의 끝(원점)을 바닥에 고정 조인트로. 조인트 좌표계는
+#: x' = Y · y' = Z · z' = X 로 돌렸다. 중력 -Y.
+FIXED_CANTILEVER = _mb(
+    "동역학_고정외팔",
+    [
+        {"id": "막대", "op": "box", "length": 200, "width": 20, "height": 10,
+         "at": [100, 0, 0]},
+        {"id": "외팔", "op": "group", "targets": ["막대"]},
+    ],
+    coordinate_systems=[
+        {"name": "고정점", "origin": [0, 0, 0], "x_axis": [0, 1, 0], "y_axis": [0, 0, 1]}
+    ],
+    joints=[{"name": "뿌리", "type": "fixed", "base": "ground", "action": "막대",
+             "cs": "고정점"}],
+    cases=[
+        _case(
+            "매달기", 0.5, 50, 0.001, loads=[_G_DOWN],
+            histories=[{"type": "joint_reaction", "joint": "뿌리"}],
+        )
+    ],
+)  # fmt: skip
+
+#: ⑤ **구면 진자** — 매단 막대(구멍 없음, 위 끝에서 10 mm 아래가 원점)를 X 축 둘레로 3° 돌려
+#: 놓는다. 원점의 구면 조인트로 YZ 면에서 흔들린다(회전 조인트 Z 로는 못 흔들린다).
+SPHERICAL_PENDULUM = _mb(
+    "동역학_구면진자",
+    [
+        {"id": "막대_원형", "op": "box", "length": 20, "width": 200, "height": 10,
+         "at": [0, -90, 0]},
+        {"id": "막대", "op": "transform", "target": "막대_원형", "rotate": [3, 0, 0]},
+        {"id": "진자", "op": "group", "targets": ["막대"]},
+    ],
+    coordinate_systems=[{"name": "볼", "origin": [0, 0, 0]}],
+    joints=[{"name": "볼", "type": "spherical", "base": "ground", "action": "막대",
+             "cs": "볼"}],
+    cases=[
+        _case(
+            "흔들기", 3.0, 600, 0.001, loads=[_G_DOWN],
+            histories=[
+                {"type": "body_motion", "body": "막대"},
+                {"type": "joint_reaction", "joint": "볼"},
+            ],
+        )
+    ],
+)  # fmt: skip
+
+#: ⑥ **원통 + 구동 둘** — 몸통(60 x 20 x 30, 무게중심 (20, 0, 0))을 연직 원통 조인트(축 =
+#: 원점을 지나는 Y, 편심 e = 20)에. 「구동 둘」 은 각속도 6 rad/s 와 속도 200 mm/s 를 0.4 s
+#: 동안 함께 올리고, 「돌리며 떨어뜨리기」 는 각가속도 4 rad/s² 만 걸어 축 방향은 자유낙하한다.
+#: 중력 -Y.
+CYLINDRICAL_TWO_DRIVERS = _mb(
+    "동역학_원통구동둘",
+    [
+        {"id": "몸통", "op": "box", "length": 60, "width": 20, "height": 30, "at": [20, 0, 0]},
+        {"id": "원통", "op": "group", "targets": ["몸통"]},
+    ],
+    coordinate_systems=[
+        {"name": "원통축", "origin": [0, 0, 0], "x_axis": [1, 0, 0], "y_axis": [0, 0, -1]}
+    ],
+    curves=[{"name": "올리기", "x": "time", "points": [[0, 0], [0.4, 1]]}],
+    joints=[
+        {"name": "원통", "type": "cylindrical", "base": "ground", "action": "몸통",
+         "cs": "원통축"}
+    ],
+    cases=[
+        _case(
+            "구동 둘", 1.0, 200, 0.001, loads=[_G_DOWN],
+            drivers=[
+                {"name": "돌림", "joint": "원통", "kind": "angular_velocity", "value": 6,
+                 "unit": "rad/s", "curve": "올리기"},
+                {"name": "올림", "joint": "원통", "kind": "velocity", "value": 200,
+                 "curve": "올리기"},
+            ],
+            histories=[
+                {"type": "driver_effort", "driver": "돌림"},
+                {"type": "driver_effort", "driver": "올림"},
+                {"type": "joint_reaction", "joint": "원통"},
+                {"type": "body_motion", "body": "몸통"},
+            ],
+        ),
+        _case(
+            "돌리며 떨어뜨리기", 0.5, 100, 0.001, loads=[_G_DOWN],
+            drivers=[
+                {"name": "돌림", "joint": "원통", "kind": "angular_acceleration", "value": 4,
+                 "unit": "rad/s^2"},
+            ],
+            histories=[
+                {"type": "driver_effort", "driver": "돌림"},
+                {"type": "joint_reaction", "joint": "원통"},
+                {"type": "body_motion", "body": "몸통"},
+            ],
+        ),
+    ],
+)  # fmt: skip
+
+#: ⑦ **회전각 진자** — 매단 막대를 회전각 구동으로 1 s 동안 90° 들어 올리고 둔다(0 s 에 0 —
+#: ADR 0014 의 13). 사이에서 각가속도가 0 이라 토크는 중력 몫뿐이다. 중력 -Y.
+ANGLE_PENDULUM = _mb(
+    "동역학_회전각진자",
+    _HANGING_BAR,
+    named_selections=_PIVOT_HOLE,
+    coordinate_systems=_PIVOT,
+    curves=[{"name": "들기", "x": "time", "points": [[0, 0], [1, 1]]}],
+    joints=_PIVOT_JOINT,
+    cases=[
+        _case(
+            "들어 올리기", 1.5, 300, 0.001, loads=[_G_DOWN],
+            drivers=[{"name": "올림각", "joint": "피벗", "kind": "angle", "value": 90,
+                      "unit": "deg", "curve": "들기"}],
+            histories=[
+                {"type": "driver_effort", "driver": "올림각"},
+                {"type": "joint_reaction", "joint": "피벗"},
+                {"type": "body_motion", "body": "막대"},
+            ],
+        )
+    ],
+)  # fmt: skip
+
+#: ⑧ **연직 피스톤** — 피스톤(30 x 40 x 30)을 연직 미끄럼 조인트(z' = Y)에. 케이스 셋이 미끄럼
+#: 구동 셋이다 — 가속도(2000 mm/s² 상수, 정지에서), 속도(500 mm/s 를 0.5 s 동안 올림), 변위
+#: (100 mm 를 1 s 동안, 0 s 에 0). 중력 -Y.
+VERTICAL_PISTON = _mb(
+    "동역학_연직피스톤",
+    [
+        {"id": "피스톤", "op": "box", "length": 30, "width": 40, "height": 30,
+         "at": [0, 0, 0]},
+        {"id": "실린더", "op": "group", "targets": ["피스톤"]},
+    ],
+    coordinate_systems=[
+        {"name": "피스톤축", "origin": [0, 0, 0], "x_axis": [1, 0, 0], "y_axis": [0, 0, -1]}
+    ],
+    curves=[
+        {"name": "속도 올리기", "x": "time", "points": [[0, 0], [0.5, 1]]},
+        {"name": "밀기", "x": "time", "points": [[0, 0], [1, 1]]},
+    ],
+    joints=[
+        {"name": "미끄럼", "type": "translational", "base": "ground", "action": "피스톤",
+         "cs": "피스톤축"}
+    ],
+    cases=[
+        _case(
+            name, end, int(end * 200), 0.001, loads=[_G_DOWN],
+            drivers=[{"name": "구동", "joint": "미끄럼", **driver}],
+            histories=[
+                {"type": "driver_effort", "driver": "구동"},
+                {"type": "body_motion", "body": "피스톤"},
+                {"type": "joint_reaction", "joint": "미끄럼"},
+            ],
+        )
+        for name, end, driver in (
+            ("가속도", 0.5, {"kind": "acceleration", "value": 2000}),
+            ("속도", 1.0, {"kind": "velocity", "value": 500, "curve": "속도 올리기"}),
+            ("변위", 1.5, {"kind": "displacement", "value": 100, "curve": "밀기"}),
+        )
+    ],
+)  # fmt: skip
+
+#: ⑨ **스프링 예하중** — 블록(20 x 20 x 20, 중심 (50, 0, 0))을 X 미끄럼 조인트에 두고 바닥
+#: 원점과 블록 왼면 가운데 (40, 0, 0) 를 스프링으로 잇는다. 자유 길이를 비워(처음 거리 40 mm)
+#: 예하중 2 N 이 처음부터 민다. 중력 없음.
+SPRING_PRELOAD = _mb(
+    "동역학_스프링예하중",
+    [
+        {"id": "블록", "op": "box", "length": 20, "width": 20, "height": 20, "at": [50, 0, 0]},
+        {"id": "레일", "op": "group", "targets": ["블록"]},
+    ],
+    coordinate_systems=[
+        {"name": "바닥끝", "origin": [0, 0, 0]},
+        {"name": "블록끝", "origin": [40, 0, 0]},
+        {"name": "레일축", "origin": [50, 0, 0], "x_axis": [0, 1, 0], "y_axis": [0, 0, 1]},
+    ],
+    joints=[
+        {"name": "레일", "type": "translational", "base": "ground", "action": "블록",
+         "cs": "레일축"}
+    ],
+    force_elements=[
+        {"name": "누름 스프링", "type": "spring_damper", "base": "ground", "action": "블록",
+         "base_at": "바닥끝", "action_at": "블록끝", "stiffness": 0.4, "damping": 0.005,
+         "free_length": None, "preload": 2}
+    ],
+    cases=[
+        _case(
+            "놓기", 0.5, 500, 0.0005,
+            histories=[{"type": "body_motion", "body": "블록"}],
+        )
+    ],
+)  # fmt: skip
+
+#: ⑩ **부싱 — 돌린 틀 · 도는 base** — 팔(120 x 20 x 10)과 그 위 1 mm 띄운 추(20 x 20 x 20)를
+#: Z 둘레로 30° 돌려 놓았다. 팔은 원점의 회전 조인트로 8 rad/s 까지 0.5 s 동안 올려 돌리고,
+#: 추는 부싱(자리 = 추 중심, x' = 팔 방향 · y' = 접선)으로 팔에 붙는다. 중력 없음.
+BUSHING_ON_ROTOR = _mb(
+    "동역학_부싱",
+    [
+        {"id": "팔_원형", "op": "box", "length": 120, "width": 20, "height": 10,
+         "at": [50, 0, 0]},
+        {"id": "추_원형", "op": "box", "length": 20, "width": 20, "height": 20,
+         "at": [100, 0, 16]},
+        {"id": "팔", "op": "transform", "target": "팔_원형", "rotate": [0, 0, 30]},
+        {"id": "추", "op": "transform", "target": "추_원형", "rotate": [0, 0, 30]},
+        {"id": "회전팔", "op": "group", "targets": ["팔", "추"]},
+    ],
+    coordinate_systems=[
+        {"name": "회전축", "origin": [0, 0, 0]},
+        {"name": "부싱", "origin": [86.60254037844386, 50, 16],
+         "x_axis": [0.8660254037844386, 0.5, 0], "y_axis": [-0.5, 0.8660254037844386, 0]},
+    ],
+    curves=[{"name": "올리기", "x": "time", "points": [[0, 0], [0.5, 1]]}],
+    joints=[{"name": "회전", "type": "revolute", "base": "ground", "action": "팔",
+             "cs": "회전축"}],
+    force_elements=[
+        {"name": "고무", "type": "bushing", "base": "팔", "action": "추", "cs": "부싱",
+         "stiffness": [4, 1, 4], "damping": [0.022, 0.011, 0.022],
+         "rotational_stiffness": [2000, 2000, 2000], "rotational_damping": [4, 4, 4]}
+    ],
+    cases=[
+        _case(
+            "돌리기", 2.0, 400, 0.0005,
+            drivers=[{"name": "모터", "joint": "회전", "kind": "angular_velocity", "value": 8,
+                      "unit": "rad/s", "curve": "올리기"}],
+            histories=[
+                {"type": "body_motion", "body": "추"},
+                {"type": "driver_effort", "driver": "모터"},
+            ],
+        )
+    ],
+)  # fmt: skip
+
+#: ⑪ **바디 외력 — 공간에 고정된 방향** — 막대(200 x 20 x 10, +X, ① 의 구멍)의 끝 좌표계
+#: (180, 0, 5) 에 +Y 2 N. 막대가 돌아도 힘은 +Y 그대로라 0 ~ 180° 를 오간다. 중력 없음.
+BODY_FORCE = _mb(
+    "동역학_바디외력",
+    [
+        {"id": "막대_원형", "op": "box", "length": 200, "width": 20, "height": 10,
+         "at": [90, 0, 5]},
+        {"id": "막대", "op": "hole", "target": "막대_원형", "at": [[0, 0]], "diameter": 8},
+        {"id": "레버", "op": "group", "targets": ["막대"]},
+    ],
+    named_selections=_PIVOT_HOLE,
+    coordinate_systems=[*_PIVOT, {"name": "끝", "origin": [180, 0, 5]}],
+    joints=_PIVOT_JOINT,
+    cases=[
+        _case(
+            "밀기", 1.5, 600, 0.0005,
+            body_loads=[{"name": "끝 힘", "type": "force", "body": "막대", "cs": "끝",
+                         "magnitude": 2, "direction": [0, 1, 0]}],
+            histories=[
+                {"type": "body_motion", "body": "막대", "at": "끝"},
+                {"type": "joint_reaction", "joint": "피벗"},
+            ],
+        )
+    ],
+)  # fmt: skip
+
+#: ⑫ **외부 토크** — 가운데에 ⌀8 구멍이 있는 막대(100 x 20 x 10)를 그 구멍의 회전 조인트에.
+#: 토크 좌표계는 x' = Z 로 돌려 두고 방향 (1, 0, 0) — 전역 Z 둘레 2 N·mm. 중력 없음.
+BODY_TORQUE = _mb(
+    "동역학_외부토크",
+    [
+        {"id": "막대_원형", "op": "box", "length": 100, "width": 20, "height": 10,
+         "at": [0, 0, 5]},
+        {"id": "막대", "op": "hole", "target": "막대_원형", "at": [[0, 0]], "diameter": 8},
+        {"id": "바퀴", "op": "group", "targets": ["막대"]},
+    ],
+    named_selections=_PIVOT_HOLE,
+    coordinate_systems=[
+        *_PIVOT,
+        {"name": "토크축", "origin": [30, 0, 5], "x_axis": [0, 0, 1], "y_axis": [1, 0, 0]},
+    ],
+    joints=_PIVOT_JOINT,
+    cases=[
+        _case(
+            "비틀기", 1.0, 200, 0.001,
+            body_loads=[{"name": "비틀기", "type": "torque", "body": "막대", "cs": "토크축",
+                         "magnitude": 2, "direction": [1, 0, 0]}],
+            histories=[
+                {"type": "body_motion", "body": "막대"},
+                {"type": "joint_reaction", "joint": "피벗"},
+            ],
+        )
+    ],
+)  # fmt: skip
+
+#: ⑬ **처음 속도 진자** — 매단 막대 전체에 처음 속도 +X 500 mm/s. 피벗이 그 속도를 다 받지
+#: 못한다 — 해석 쪽이 운동 에너지가 가장 작은 쪽으로 투영한다(ADR 0014 의 13). 중력 -Y.
+INITIAL_VELOCITY_PENDULUM = _mb(
+    "동역학_처음속도진자",
+    _HANGING_BAR,
+    named_selections=_PIVOT_HOLE,
+    coordinate_systems=_PIVOT,
+    joints=_PIVOT_JOINT,
+    cases=[
+        _case(
+            "밀어 놓기", 2.0, 400, 0.001, loads=[_G_DOWN],
+            initial=[{"type": "velocity", "on": "전체", "vector": [500, 0, 0]}],
+            histories=[
+                {"type": "body_motion", "body": "막대"},
+                {"type": "joint_reaction", "joint": "피벗"},
+            ],
+        )
+    ],
+)  # fmt: skip
+
+
 def _frame(point: dict[str, Any], name: str) -> dict[str, Any]:
     return next(one for one in point["coordinate_systems"] if one["name"] == name)
 
@@ -1985,6 +2328,115 @@ def test_다물체_픽스처_셋_진자_슬라이더크랭크_비대칭회전체
     assert t_o_xz * 10**2 == pytest.approx(-11.18625, rel=1e-6)
     assert point["unresolved"] == []
     _keep(folder)
+
+
+M4_FIXTURES = (
+    FIXED_CANTILEVER,
+    SPHERICAL_PENDULUM,
+    CYLINDRICAL_TWO_DRIVERS,
+    ANGLE_PENDULUM,
+    VERTICAL_PISTON,
+    SPRING_PRELOAD,
+    BUSHING_ON_ROTOR,
+    BODY_FORCE,
+    BODY_TORQUE,
+    INITIAL_VELOCITY_PENDULUM,
+)
+
+
+def test_다물체_나머지_칸_픽스처_열(
+    client: TestClient, member: Signed, export_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M-4(SimEngBay 의 Q9) — 항목마다 점 파일 하나. 여기서는 손셈이 쓰는 값이 실리는지
+    본다(판정은 README 「다물체 — 나머지 칸」)."""
+    monkeypatch.setattr(get_settings(), "doe_conditions_v2", True)
+    got: dict[str, dict[str, Any]] = {}
+    for study in M4_FIXTURES:
+        folder = _export(client, member, export_root, study)
+        (point,) = _points(folder)
+        assert point["unresolved"] == [], study["name"]
+        assert point["conditions"]["schema_version"] == 2
+        got[study["name"]] = point
+        _keep(folder)
+
+    # ④ 고정 외팔 — 조인트 좌표계는 z' = X, 무게중심은 막대 가운데.
+    point = got["동역학_고정외팔"]
+    root = _frame(point, "고정점")
+    assert (root["origin"], root["z"]) == ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0])
+    (bar,) = point["bodies"]
+    assert bar["center_of_mass"] == pytest.approx([100, 0, 0], abs=1e-9)
+    assert point["conditions"]["joints"][0]["type"] == "fixed"
+
+    # ⑤ 구면 진자 — X 둘레로 3° 돌린 자세, 무게중심은 YZ 면 위.
+    point = got["동역학_구면진자"]
+    (bar,) = point["bodies"]
+    x_g, y_g, z_g = bar["center_of_mass"]
+    assert x_g == pytest.approx(0, abs=1e-9)
+    assert math.degrees(math.atan2(-z_g, -y_g)) == pytest.approx(3, abs=1e-6)
+
+    # ⑥ 원통 — 축은 원점을 지나는 Y, 편심 20. 케이스 둘, 미끄럼 구동은 내보내기 계 이름으로.
+    point = got["동역학_원통구동둘"]
+    axis = _frame(point, "원통축")
+    assert (axis["origin"], axis["z"]) == ([0.0, 0.0, 0.0], [0.0, 1.0, 0.0])
+    (body,) = point["bodies"]
+    assert body["center_of_mass"] == pytest.approx([20, 0, 0], abs=1e-9)
+    both, falling = point["conditions"]["cases"]
+    assert [(one["kind"], one["unit"], one["time_table"]) for one in both["drivers"]] == [
+        ("angular_velocity", "rad/s", [[0, 0], [0.4, 1]]),
+        ("velocity", "mm/s", [[0, 0], [0.4, 1]]),
+    ]
+    assert [(one["kind"], one["time_table"]) for one in falling["drivers"]] == [
+        ("angular_acceleration", [])
+    ]
+
+    # ⑦ 회전각 — 0 s 에 0 인 표.
+    point = got["동역학_회전각진자"]
+    (lift,) = point["conditions"]["cases"][0]["drivers"]
+    assert (lift["kind"], lift["value"], lift["unit"], lift["time_table"]) == (
+        "angle",
+        90,
+        "deg",
+        [[0, 0], [1, 1]],
+    )
+
+    # ⑧ 연직 피스톤 — 케이스 셋이 미끄럼 구동 셋.
+    point = got["동역학_연직피스톤"]
+    assert [one["drivers"][0]["kind"] for one in point["conditions"]["cases"]] == [
+        "acceleration",
+        "velocity",
+        "displacement",
+    ]
+    assert _frame(point, "피스톤축")["z"] == [0.0, 1.0, 0.0]
+
+    # ⑨ 스프링 — 자유 길이는 비운 채(처음 거리), 예하중 2 N.
+    point = got["동역학_스프링예하중"]
+    (spring,) = point["conditions"]["force_elements"]
+    assert (spring["free_length"], spring["preload"], spring["stiffness"]) == (None, 2, 0.4)
+    assert _frame(point, "블록끝")["origin"] == [40.0, 0.0, 0.0]
+
+    # ⑩ 부싱 — 틀은 팔 방향(30°)으로 돌렸다, 자리는 추의 무게중심.
+    point = got["동역학_부싱"]
+    _, weight = point["bodies"]
+    frame = _frame(point, "부싱")
+    # 점 파일의 좌표계는 1e-5 mm 로 반올림해 싣는다.
+    assert frame["origin"] == pytest.approx(weight["center_of_mass"], abs=1e-5)
+    assert frame["x"] == pytest.approx([math.cos(math.pi / 6), 0.5, 0], abs=1e-6)
+
+    # ⑪ 외력 — 끝 좌표계는 피벗에서 180 mm.
+    point = got["동역학_바디외력"]
+    assert _frame(point, "끝")["origin"] == [180.0, 0.0, 5.0]
+    assert _frame(point, "피벗")["origin"] == [0.0, 0.0, 5.0]
+
+    # ⑫ 토크 — 좌표계 x' 가 전역 Z 라 방향 (1, 0, 0) 은 Z 둘레.
+    point = got["동역학_외부토크"]
+    assert _frame(point, "토크축")["x"] == [0.0, 0.0, 1.0]
+    (bar,) = point["bodies"]
+    assert bar["center_of_mass"] == pytest.approx([0, 0, 5], abs=1e-9)
+
+    # ⑬ 처음 속도 — 전체에 +X 500 mm/s.
+    point = got["동역학_처음속도진자"]
+    (initial,) = point["conditions"]["cases"][0]["initial"]
+    assert (initial["on"], initial["vector"], initial["unit"]) == ("전체", [500, 0, 0], "mm/s")
 
 
 def test_조건_픽스처를_실제_내보내기로_만든다(
