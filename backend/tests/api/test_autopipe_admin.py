@@ -1,0 +1,234 @@
+"""자동 파이프라인 관리 화면 — 자동 실행 목록, 공유 폴더 상태, 「이 과제로 확인」(ADR 0016,
+D5).
+
+목록의 상태는 엔진이 받는 `auto_status` 와 **같은 셈**이어야 한다 — 사람과 엔진이 같은 실행을
+다르게 보면 「엔진은 끝났다는데 화면은 도는 중」 같은 말이 생긴다.
+"""
+
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import update
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.modules.autopipe import services as autopipe
+from app.modules.autopipe.models import AutoRun
+from tests.api.conftest import Signed
+from tests.api.test_autopipe_check import (  # noqa: F401 — 픽스처를 이 모듈에서 쓴다
+    BODY,
+    _ok,
+    _task,
+    _work,
+    service_token,
+    share,
+)
+from tests.api.test_autopipe_result import _submit
+
+
+@pytest.fixture(autouse=True)
+def no_leftover_runs(db: Session) -> None:
+    """앞 시험이 남긴 「내보내기 대기」 는 끝난 것으로 둔다(`test_autopipe_result` 와 같은
+    까닭)."""
+    db.execute(
+        update(AutoRun)
+        .where(AutoRun.export_state == "waiting")
+        .values(export_state="cancelled")
+    )
+    db.commit()
+
+
+def _runs(client: TestClient, admin: Signed, **query: int) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = _ok(
+        client.get("/api/auto/admin/runs", headers=admin.headers, params=query)
+    )
+    return rows
+
+
+def test_자동_실행_목록은_엔진이_받는_상태와_같고_과제_작업_점_수를_더한다(
+    client: TestClient,
+    db: Session,
+    admin: Signed,
+    member: Signed,
+    service_token: dict[str, str],  # noqa: F811
+    share: Path,  # noqa: F811
+) -> None:
+    run_ref, project, slug, work = _submit(client, db, admin, member, service_token)
+    row = next(one for one in _runs(client, admin) if one["run_ref"] == run_ref)
+    engine = _ok(client.get(f"/api/auto/runs/{run_ref}/status", headers=service_token))
+    assert row["state"] == engine["state"] == "running"
+    assert row["export_state"] == "waiting" and row["exported_at"] is None
+    assert (row["project"], row["revision"]) == (project, "dv1")
+    assert row["profile"] == f"{slug}@1"
+    assert (row["work_id"], row["work_name"]) == (work, "브래킷")
+    assert row["name"] == f"브래킷 · {slug}"
+    assert (row["points_total"], row["points_done"], row["points_failed"]) == (2, 2, 0)
+
+    assert autopipe.export_waiting(db) == {"exported": 1}
+    row = next(one for one in _runs(client, admin) if one["run_ref"] == run_ref)
+    engine = _ok(client.get(f"/api/auto/runs/{run_ref}/status", headers=service_token))
+    assert row["state"] == engine["state"] == "done"
+    assert row["export_state"] == "exported" and row["exported_at"]
+    assert row["detail"] is engine["detail"] is None
+
+
+def test_목록은_최근_것부터_limit_만큼(
+    client: TestClient,
+    db: Session,
+    admin: Signed,
+    member: Signed,
+    service_token: dict[str, str],  # noqa: F811
+    share: Path,  # noqa: F811
+) -> None:
+    older, *_ = _submit(client, db, admin, member, service_token)
+    newer, *_ = _submit(client, db, admin, member, service_token)
+    rows = _runs(client, admin, limit=2)
+    assert [one["run_ref"] for one in rows] == [newer, older]
+    assert [one["run_ref"] for one in _runs(client, admin, limit=1)] == [newer]
+    too_many = client.get(
+        "/api/auto/admin/runs",
+        headers=admin.headers,
+        params={"limit": autopipe.RUNS_SHOWN + 1},
+    )
+    assert too_many.status_code == 422, too_many.text
+
+
+def test_내보내기를_포기한_실행은_까닭을_엔진과_같이_보인다(
+    client: TestClient,
+    db: Session,
+    admin: Signed,
+    member: Signed,
+    service_token: dict[str, str],  # noqa: F811
+    share: Path,  # noqa: F811
+) -> None:
+    run_ref, *_ = _submit(client, db, admin, member, service_token)
+    db.execute(
+        update(AutoRun)
+        .where(AutoRun.study_id == uuid.UUID(run_ref))
+        .values(export_state="failed", export_error="30분 동안 내보내지 못했습니다 — 막힘")
+    )
+    db.commit()
+    row = next(one for one in _runs(client, admin) if one["run_ref"] == run_ref)
+    engine = _ok(client.get(f"/api/auto/runs/{run_ref}/status", headers=service_token))
+    assert row["state"] == engine["state"] == "failed"
+    assert row["detail"] == engine["detail"] == "30분 동안 내보내지 못했습니다 — 막힘"
+
+
+def test_서비스_계정_상태에_공유_폴더가_왜_안_되는지가_실린다(
+    client: TestClient,
+    admin: Signed,
+    share: Path,  # noqa: F811
+) -> None:
+    status = _ok(client.get("/api/auto/admin/service", headers=admin.headers))
+    assert status["share_problem"] is None
+
+    (share / ".compcore-share").unlink()
+    status = _ok(client.get("/api/auto/admin/service", headers=admin.headers))
+    assert status["share_problem"] and ".compcore-share" in status["share_problem"]
+
+
+def test_profile_은_지금_판으로_걸면_만들_설계점_수를_보인다(
+    client: TestClient, admin: Signed
+) -> None:
+    slug = f"bracket-{uuid.uuid4().hex[:6]}"
+    made = _ok(
+        client.post(
+            "/api/auto/admin/profiles",
+            headers=admin.headers,
+            json={"slug": slug, "title": "브래킷 두께", "body": BODY},
+        )
+    )
+    assert made["points"] == 2
+    listed = _ok(client.get("/api/auto/admin/profiles", headers=admin.headers))
+    assert next(one for one in listed if one["slug"] == slug)["points"] == 2
+
+
+def test_이_과제로_확인은_꺼진_profile_도_엔진과_같은_검사로_본다(
+    client: TestClient,
+    db: Session,
+    admin: Signed,
+    member: Signed,
+    share: Path,  # noqa: F811
+) -> None:
+    slug = f"bracket-{uuid.uuid4().hex[:6]}"
+    _ok(
+        client.post(
+            "/api/auto/admin/profiles",
+            headers=admin.headers,
+            json={"slug": slug, "title": "브래킷 두께", "body": BODY},
+        )
+    )
+    project, task = _task(db)
+    work = _work(client, db, member, task)
+
+    got = _ok(
+        client.post(
+            "/api/auto/admin/check",
+            headers=admin.headers,
+            json={"project": project, "profile": slug},
+        )
+    )
+    assert got["ready"] is True and got["missing"] == []
+    assert [one["ref"] for one in got["inputs"]] == [f"{work}@1", f"{slug}@1"]
+
+    nowhere = _ok(
+        client.post(
+            "/api/auto/admin/check",
+            headers=admin.headers,
+            json={"project": "FAKE-TASK-NONE", "profile": slug},
+        )
+    )
+    assert nowhere["ready"] is False
+    assert [(one["kind"], one["name"]) for one in nowhere["missing"]] == [
+        ("project_key", "project")
+    ]
+
+
+def test_엔진의_확인은_여전히_켠_profile_만_본다(
+    client: TestClient,
+    db: Session,
+    admin: Signed,
+    member: Signed,
+    service_token: dict[str, str],  # noqa: F811
+    share: Path,  # noqa: F811
+) -> None:
+    slug = f"bracket-{uuid.uuid4().hex[:6]}"
+    _ok(
+        client.post(
+            "/api/auto/admin/profiles",
+            headers=admin.headers,
+            json={"slug": slug, "title": "브래킷 두께", "body": BODY},
+        )
+    )
+    project, task = _task(db)
+    _work(client, db, member, task)
+    got = _ok(
+        client.post(
+            "/api/auto/check",
+            headers=service_token,
+            json={"subject": {"project": project}, "profile": slug},
+        )
+    )
+    assert got["ready"] is False
+    assert [(one["kind"], one["name"]) for one in got["missing"]] == [("input", "profile")]
+
+
+def test_관리_화면의_목록과_확인은_시스템_관리자만(
+    client: TestClient,
+    member: Signed,
+    service_token: dict[str, str],  # noqa: F811
+) -> None:
+    for headers in (member.headers, service_token):
+        assert client.get("/api/auto/admin/runs", headers=headers).status_code == 403
+        denied = client.post(
+            "/api/auto/admin/check",
+            headers=headers,
+            json={"project": "FAKE-TASK-X", "profile": "x"},
+        )
+        assert denied.status_code == 403, denied.text
+    assert get_settings().auto_service_email  # 서비스 계정 토큰이 정말 서비스 계정의 것이다

@@ -8834,6 +8834,98 @@
         }
       }
     },
+    "/api/auto/admin/runs": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "List Runs",
+        "description": "자동 실행 — 최근 것부터. 상태는 엔진이 받는 `auto_status` 와 같은 셈이다.",
+        "operationId": "list_runs_api_auto_admin_runs_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AutoRunRowOut"
+                  },
+                  "title": "Response List Runs Api Auto Admin Runs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auto/admin/check": {
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Admin Check",
+        "description": "「이 과제로 확인」 — 엔진의 `auto_check` 와 같은 검사. 꺼진 profile 도 본다. **아무것도\n바꾸지 않는다.**",
+        "operationId": "admin_check_api_auto_admin_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoAdminCheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoCheckOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auto/admin/profiles": {
       "get": {
         "tags": [
@@ -27829,6 +27921,29 @@
         ],
         "title": "AuditEntryOut"
       },
+      "AutoAdminCheckIn": {
+        "properties": {
+          "project": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Project"
+          },
+          "profile": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Profile"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project",
+          "profile"
+        ],
+        "title": "AutoAdminCheckIn",
+        "description": "관리 화면의 「이 과제로 확인」 — 엔진의 `auto_check` 와 같은 검사를 사람이 미리 본다.\n**꺼진 profile 도** 본다(켜기 전에 맞춰 보려고)."
+      },
       "AutoCatalogOut": {
         "properties": {
           "app_version": {
@@ -28123,6 +28238,10 @@
           "current": {
             "$ref": "#/components/schemas/AutoProfileVersionOut"
           },
+          "points": {
+            "type": "integer",
+            "title": "Points"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -28142,6 +28261,7 @@
           "enabled",
           "version",
           "current",
+          "points",
           "created_at",
           "updated_at"
         ],
@@ -28296,6 +28416,142 @@
         "title": "AutoResultOut",
         "description": "결과 봉투(ADR 0016 의 8) — 설계점 표는 싣지 않는다(봉투 100만 자 상한)."
       },
+      "AutoRunRowOut": {
+        "properties": {
+          "run_ref": {
+            "type": "string",
+            "title": "Run Ref"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "profile": {
+            "type": "string",
+            "title": "Profile"
+          },
+          "work_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Id"
+          },
+          "work_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Work Name"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "title": "State"
+          },
+          "export_state": {
+            "type": "string",
+            "title": "Export State"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "points_total": {
+            "type": "integer",
+            "title": "Points Total"
+          },
+          "points_done": {
+            "type": "integer",
+            "title": "Points Done"
+          },
+          "points_failed": {
+            "type": "integer",
+            "title": "Points Failed"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "exported_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exported At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_ref",
+          "name",
+          "project",
+          "revision",
+          "profile",
+          "work_id",
+          "work_name",
+          "state",
+          "export_state",
+          "detail",
+          "points_total",
+          "points_done",
+          "points_failed",
+          "created_at",
+          "exported_at"
+        ],
+        "title": "AutoRunRowOut",
+        "description": "관리 화면의 자동 실행 한 줄 — 엔진이 받는 `auto_status` 와 같은 상태에 사람이 볼\n것(과제 · 작업 · 점 수)을 더한다."
+      },
       "AutoServiceOut": {
         "properties": {
           "email": {
@@ -28315,6 +28571,17 @@
           "service_identity": {
             "type": "boolean",
             "title": "Service Identity"
+          },
+          "share_problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Problem"
           }
         },
         "type": "object",

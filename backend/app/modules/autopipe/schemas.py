@@ -61,6 +61,8 @@ class AutoProfileOut(BaseModel):
     enabled: bool
     version: int
     current: AutoProfileVersionOut
+    points: int
+    """지금 판으로 걸면 만들 설계점 수 — `auto_profiles` 의 `cost.points` 와 같은 셈."""
     created_at: datetime
     updated_at: datetime
 
@@ -72,6 +74,9 @@ class AutoServiceOut(BaseModel):
     """`.env` 의 `AUTO_SERVICE_EMAIL`. 비면 자동 파이프라인이 꺼져 있다."""
     account: Literal["missing", "inactive", "active", "unset"]
     service_identity: bool
+    share_problem: str | None = None
+    """공유 폴더가 왜 안 되는지(표지 `.compcore-share` · 쓰기 권한). null 이면 된다 — 안 되면
+    `auto_check` 가 `infra`/`share` 로 막는다."""
 
 
 class AutoProfileEntryOut(BaseModel):
@@ -187,3 +192,33 @@ class AutoResultOut(BaseModel):
     inputs: list[InputOut]
     notes: list[str]
     finished_at: str
+
+
+class AutoAdminCheckIn(BaseModel):
+    """관리 화면의 「이 과제로 확인」 — 엔진의 `auto_check` 와 같은 검사를 사람이 미리 본다.
+    **꺼진 profile 도** 본다(켜기 전에 맞춰 보려고)."""
+
+    project: str = Field(min_length=1, max_length=200)
+    profile: str = Field(min_length=1, max_length=64)
+
+
+class AutoRunRowOut(BaseModel):
+    """관리 화면의 자동 실행 한 줄 — 엔진이 받는 `auto_status` 와 같은 상태에 사람이 볼
+    것(과제 · 작업 · 점 수)을 더한다."""
+
+    run_ref: str
+    name: str
+    project: str | None
+    revision: str | None
+    profile: str
+    """`slug@판`."""
+    work_id: uuid.UUID | None
+    work_name: str | None
+    state: RunState
+    export_state: str
+    detail: str | None
+    points_total: int
+    points_done: int
+    points_failed: int
+    created_at: datetime
+    exported_at: datetime | None

@@ -35,6 +35,8 @@ export interface AutoProfile {
   enabled: boolean
   version: number
   current: AutoProfileVersion
+  /** 지금 판으로 걸면 만들 설계점 수 — 엔진이 받는 `cost.points` 와 같은 셈. */
+  points: number
   created_at: string
   updated_at: string
 }
@@ -44,6 +46,48 @@ export interface AutoService {
   email: string
   account: 'unset' | 'missing' | 'inactive' | 'active'
   service_identity: boolean
+  /** 공유 폴더가 왜 안 되는지 — null 이면 된다. 안 되면 엔진의 확인이 `infra`/`share` 로 막힌다. */
+  share_problem?: string | null
+}
+
+/** 엔진이 받는 `auto_status.state` 와 같은 낱말. */
+export type AutoRunState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
+
+/** 관리 화면의 자동 실행 한 줄 — 상태는 엔진이 받는 것과 같은 셈이다. */
+export interface AutoRunRow {
+  /** 스터디 id — DOE 화면의 주소이기도 하다. */
+  run_ref: string
+  name: string
+  project: string | null
+  revision: string | null
+  /** `slug@판`. */
+  profile: string
+  work_id: string | null
+  work_name: string | null
+  state: AutoRunState
+  export_state: string
+  detail: string | null
+  points_total: number
+  points_done: number
+  points_failed: number
+  created_at: string
+  exported_at: string | null
+}
+
+/** 계약의 `missing[].kind`. */
+export type AutoMissingKind =
+  | 'project_key'
+  | 'revision'
+  | 'input'
+  | 'human_input'
+  | 'infra'
+  | 'permission'
+
+/** 「이 과제로 확인」 의 답 — 엔진이 `auto_check` 로 받을 것과 같다. */
+export interface AutoCheck {
+  ready: boolean
+  missing: { kind: AutoMissingKind; name: string; why: string }[]
+  inputs: { kind: string; ref: string; sha256: string }[]
 }
 
 export interface AutoProfileWrite {
@@ -63,4 +107,8 @@ export const autopipeApi = {
     api.patch<AutoProfile>(`/auto/admin/profiles/${encodeURIComponent(slug)}`, body),
   setEnabled: (slug: string, enabled: boolean) =>
     api.post<AutoProfile>(`/auto/admin/profiles/${encodeURIComponent(slug)}/enabled`, { enabled }),
+  runs: () => api.get<AutoRunRow[]>('/auto/admin/runs'),
+  /** 꺼진 profile 도 본다 — 켜기 전에 맞춰 보는 자리다. 아무것도 바꾸지 않는다. */
+  check: (project: string, profile: string) =>
+    api.post<AutoCheck>('/auto/admin/check', { project, profile }),
 }

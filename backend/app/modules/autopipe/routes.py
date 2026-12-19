@@ -2,7 +2,8 @@
 
 - `GET /auto/profiles` — `auto_profiles`. 로그인한 누구나 읽는다(엔진이 서비스 계정을 받기
   전에도 「아직 못 받는다」 를 알려야 한다).
-- `/auto/admin/…` — profile 만들기 · 고치기 · 켜기와 서비스 계정 상태. **시스템 관리자만**(D5).
+- `/auto/admin/…` — profile 만들기 · 고치기 · 켜기, 서비스 계정 · 공유 폴더 상태, 자동
+  실행 목록, 「이 과제로 확인」. **시스템 관리자만**(D5).
   포털 위임 토큰은 관리자 표시를 내리므로 CompCore 화면에 직접 로그인해서 한다.
 - `POST /auto/check` — `auto_check`. **서비스 계정이 `auto` 범위로**만 부른다. 읽기만 한다.
 - `POST /auto/submit` — `auto_submit`. 같은 조건. 새로 내도 같은 키로 다시 와도 200 이고
@@ -15,13 +16,14 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.modules.accounts.models import User
 from app.modules.autopipe import services
 from app.modules.autopipe.schemas import (
+    AutoAdminCheckIn,
     AutoCatalogOut,
     AutoCheckIn,
     AutoCheckOut,
@@ -31,6 +33,7 @@ from app.modules.autopipe.schemas import (
     AutoProfilePatch,
     AutoProfileVersionOut,
     AutoResultOut,
+    AutoRunRowOut,
     AutoServiceOut,
     AutoStatusOut,
     AutoSubmitIn,
@@ -106,6 +109,27 @@ def service_status(
     _admin: User = Depends(require_system_admin), db: Session = Depends(get_db)
 ) -> AutoServiceOut:
     return services.service_status(db)
+
+
+@router.get("/admin/runs", response_model=list[AutoRunRowOut])
+def list_runs(
+    limit: int = Query(default=50, ge=1, le=services.RUNS_SHOWN),
+    _admin: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> list[AutoRunRowOut]:
+    """자동 실행 — 최근 것부터. 상태는 엔진이 받는 `auto_status` 와 같은 셈이다."""
+    return services.list_runs(db, limit=limit)
+
+
+@router.post("/admin/check", response_model=AutoCheckOut)
+def admin_check(
+    payload: AutoAdminCheckIn,
+    _admin: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> AutoCheckOut:
+    """「이 과제로 확인」 — 엔진의 `auto_check` 와 같은 검사. 꺼진 profile 도 본다. **아무것도
+    바꾸지 않는다.**"""
+    return services.admin_check(db, payload)
 
 
 @router.get("/admin/profiles", response_model=list[AutoProfileOut])

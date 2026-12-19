@@ -30,6 +30,7 @@ from app.modules.accounts.models import User
 from app.modules.autopipe.models import AutoProfile, AutoProfileVersion, AutoRun
 from app.modules.autopipe.schemas import (
     ArtifactRefOut,
+    AutoAdminCheckIn,
     AutoCatalogOut,
     AutoCheckIn,
     AutoCheckOut,
@@ -39,8 +40,10 @@ from app.modules.autopipe.schemas import (
     AutoProfileOut,
     AutoProfileVersionOut,
     AutoResultOut,
+    AutoRunRowOut,
     AutoServiceOut,
     AutoStatusOut,
+    AutoSubject,
     AutoSubmitIn,
     AutoSubmitOut,
     InputOut,
@@ -90,15 +93,24 @@ def is_service_email(email: str) -> bool:
 def service_status(db: Session) -> AutoServiceOut:
     """서비스 계정이 준비됐나. 계정 줄은 운영자가 먼저 만든다(자동 가입이 꺼져 있으면 위임이
     막힌다) — 그래서 「설정은 했는데 계정이 없다」 를 따로 말한다."""
+    share = doe.share_problem()
     email = service_email()
     if not email:
-        return AutoServiceOut(email="", account="unset", service_identity=False)
+        return AutoServiceOut(
+            email="", account="unset", service_identity=False, share_problem=share
+        )
     user = db.scalar(select(User).where(User.email == email))
     if user is None:
-        return AutoServiceOut(email=email, account="missing", service_identity=False)
+        return AutoServiceOut(
+            email=email, account="missing", service_identity=False, share_problem=share
+        )
     if user.deleted_at is not None or user.status != "active":
-        return AutoServiceOut(email=email, account="inactive", service_identity=False)
-    return AutoServiceOut(email=email, account="active", service_identity=True)
+        return AutoServiceOut(
+            email=email, account="inactive", service_identity=False, share_problem=share
+        )
+    return AutoServiceOut(
+        email=email, account="active", service_identity=True, share_problem=share
+    )
 
 
 def require_service(user: User, token_scopes: list[str]) -> None:
@@ -187,6 +199,7 @@ def profile_out(db: Session, profile: AutoProfile) -> AutoProfileOut:
         enabled=profile.enabled,
         version=profile.version,
         current=_version_out(current, _names(db, {current.created_by_id})),
+        points=_points_asked(current.body),
         created_at=profile.created_at,
         updated_at=profile.updated_at,
     )
@@ -421,24 +434,31 @@ def digest(value: Any) -> str:
     return body_digest(value)
 
 
-def prepare(db: Session, ask: AutoCheckIn) -> tuple[list[MissingOut], Prepared | None]:
+def prepare(
+    db: Session, ask: AutoCheckIn, *, disabled_too: bool = False
+) -> tuple[list[MissingOut], Prepared | None]:
     """확인 — 신원 다음의 모든 것을 **읽기만으로** 본다(ADR 0016 의 4).
 
     순서는 profile → 과제 → 작업 → 생성 검사(인자 이름 · 점 수 · 해석 조건) → 재료 → 공유
     폴더다. 앞의 것이 막히면 뒤를 볼 수 없는 것(작업을 못 찾으면 조건을 못 본다)은 거기서
     멈추고, 공유 폴더는 따로라 늘 본다. 생성 검사는 `doe.check_request` — `create_study` 가
-    스터디를 만들기 전에 보는 것과 **같은 함수**다."""
+    스터디를 만들기 전에 보는 것과 **같은 함수**다.
+
+    `disabled_too` 는 관리 화면의 「이 과제로 확인」 만 쓴다 — 켜기 전에 꺼진 profile 을 맞춰
+    본다. 엔진의 길(`check` · `submit`)은 늘 켠 것만 본다."""
     missing: list[MissingOut] = []
-    prepared = _prepare(db, ask, missing)
+    prepared = _prepare(db, ask, missing, disabled_too=disabled_too)
     problem = doe.share_problem()
     if problem:
         missing.append(_miss("infra", "share", problem))
     return (missing, None) if missing else ([], prepared)
 
 
-def _prepare(db: Session, ask: AutoCheckIn, missing: list[MissingOut]) -> Prepared | None:
+def _prepare(
+    db: Session, ask: AutoCheckIn, missing: list[MissingOut], *, disabled_too: bool = False
+) -> Prepared | None:
     profile = db.scalar(select(AutoProfile).where(AutoProfile.slug == ask.profile))
-    if profile is None or not profile.enabled:
+    if profile is None or not (profile.enabled or disabled_too):
         missing.append(
             _miss(
                 "input",
@@ -555,14 +575,21 @@ def _prepare(db: Session, ask: AutoCheckIn, missing: list[MissingOut]) -> Prepar
     )
 
 
-def check(db: Session, ask: AutoCheckIn) -> AutoCheckOut:
+def check(db: Session, ask: AutoCheckIn, *, disabled_too: bool = False) -> AutoCheckOut:
     """`auto_check` — 준비되면 `inputs` 둘, 아니면 `missing[]`. 아무것도 바꾸지 않는다."""
-    missing, prepared = prepare(db, ask)
+    missing, prepared = prepare(db, ask, disabled_too=disabled_too)
     return AutoCheckOut(
         ready=prepared is not None,
         missing=missing,
         inputs=prepared.inputs if prepared else [],
     )
+
+
+def admin_check(db: Session, ask: AutoAdminCheckIn) -> AutoCheckOut:
+    """관리 화면의 「이 과제로 확인」 — 엔진이 그 과제로 `auto_check` 를 부르면 받을 답을 미리
+    본다. 개발 단계 · 앱별 id 는 형상 DOE 가 보지 않으므로 과제 key 만 받는다."""
+    subject = AutoSubject(project=ask.project.strip())
+    return check(db, AutoCheckIn(subject=subject, profile=ask.profile), disabled_too=True)
 
 
 # --- auto_submit --------------------------------------------------------------------
@@ -747,23 +774,95 @@ def _point_counts(db: Session, study: DoeStudy) -> tuple[int, int]:
     return int(counted.get("ok", 0)), int(counted.get("failed", 0))
 
 
+def _detail(state: RunState, run: AutoRun) -> str | None:
+    """끝난 실행은 그 까닭, 도는 실행은 내보내기 재시도 중인 까닭."""
+    if state in ("failed", "cancelled"):
+        return run.export_error or None
+    if run.export_error:
+        return f"내보내기를 다시 시도하는 중입니다 — {run.export_error}"
+    return None
+
+
 def status(db: Session, run_ref: str) -> AutoStatusOut:
     """`auto_status` — 읽기만 한다. 여기서 내보내지 않는다(ADR 0016 의 7)."""
     study, run = run_by_ref(db, run_ref)
     state = run_state(db, study, run)
     ok, failed = _point_counts(db, study)
-    detail: str | None = None
-    if state in ("failed", "cancelled"):
-        detail = run.export_error or None
-    elif run.export_error:
-        detail = f"내보내기를 다시 시도하는 중입니다 — {run.export_error}"
     stamp = run.updated_at or run.created_at
     return AutoStatusOut(
         state=state,
         progress=round((ok + failed) / study.point_count, 4) if study.point_count else None,
-        detail=detail,
+        detail=_detail(state, run),
         updated_at=utc_stamp(stamp) if stamp else None,
     )
+
+
+#: 관리 화면이 한 번에 받는 자동 실행 수의 위.
+RUNS_SHOWN = 200
+
+
+def _text_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def list_runs(db: Session, *, limit: int = 50) -> list[AutoRunRowOut]:
+    """관리 화면의 자동 실행 — 최근 것부터. 읽기만 한다. 상태는 엔진이 받는 `auto_status` 와
+    **같은 셈**(`run_state` · `_detail`)이라 사람과 엔진이 다른 것을 보지 않는다."""
+    rows = db.execute(
+        select(AutoRun, DoeStudy)
+        .join(DoeStudy, DoeStudy.id == AutoRun.study_id)
+        .order_by(AutoRun.created_at.desc(), AutoRun.id.desc())
+        .limit(min(max(limit, 1), RUNS_SHOWN))
+    ).all()
+    if not rows:
+        return []
+    studies = [study.id for _, study in rows]
+    counts: dict[tuple[uuid.UUID, str], int] = {
+        (study_id, str(name)): int(how_many)
+        for study_id, name, how_many in db.execute(
+            select(DoePoint.study_id, DoePoint.status, func.count())
+            .where(DoePoint.study_id.in_(studies))
+            .group_by(DoePoint.study_id, DoePoint.status)
+        ).all()
+    }
+    jobs = {study.job_id for _, study in rows if study.job_id}
+    if jobs:  # 한 번에 읽어 두면 `run_state` 의 `db.get` 이 다시 묻지 않는다.
+        list(db.scalars(select(Job).where(Job.id.in_(jobs))))
+    works = {run.work_id for run, _ in rows if run.work_id}
+    work_names: dict[uuid.UUID, str] = (
+        {
+            work_id: str(name)
+            for work_id, name in db.execute(
+                select(Work.id, Work.name).where(Work.id.in_(works))
+            ).all()
+        }
+        if works
+        else {}
+    )
+    out: list[AutoRunRowOut] = []
+    for run, study in rows:
+        state = run_state(db, study, run)
+        subject = run.subject or {}
+        out.append(
+            AutoRunRowOut(
+                run_ref=str(study.id),
+                name=study.name,
+                project=_text_or_none(subject.get("project")),
+                revision=_text_or_none(subject.get("revision")),
+                profile=f"{run.profile_slug}@{run.profile_version}",
+                work_id=run.work_id,
+                work_name=work_names.get(run.work_id) if run.work_id else None,
+                state=state,
+                export_state=run.export_state,
+                detail=_detail(state, run),
+                points_total=study.point_count,
+                points_done=counts.get((study.id, "ok"), 0),
+                points_failed=counts.get((study.id, "failed"), 0),
+                created_at=run.created_at,
+                exported_at=run.exported_at,
+            )
+        )
+    return out
 
 
 # --- 저절로 내보내기(ADR 0016 의 6) ----------------------------------------------------

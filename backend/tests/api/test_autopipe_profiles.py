@@ -110,7 +110,11 @@ def test_service_identity_는_설정과_계정이_다_있어야_참(
         is False
     )
     status = client.get("/api/auto/admin/service", headers=admin.headers).json()
-    assert status == {"email": "", "account": "unset", "service_identity": False}
+    assert (status["email"], status["account"], status["service_identity"]) == (
+        "",
+        "unset",
+        False,
+    )
 
     monkeypatch.setattr(settings, "auto_service_email", "nobody-autopipe@example.local")
     status = client.get("/api/auto/admin/service", headers=admin.headers).json()

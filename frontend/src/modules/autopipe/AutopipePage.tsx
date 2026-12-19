@@ -5,15 +5,27 @@
  * 붙은 작업의 현재 버전에서 읽는다. 고치면 새 판이 생기고 이미 낸 실행은 제 판을 가리킨다. 만들면
  * 꺼져 있고, 켠 것만 엔진에 보인다.
  *
- * 위에는 서비스 계정 상태를 둔다 — 그것이 갖춰지지 않으면 profile 을 켜도 엔진에는
- * `service_identity: false` 가 가고, 사람은 「켰는데 왜 안 도나」 를 여기서 바로 본다.
+ * 위에는 서비스 계정 · 공유 폴더 상태를 둔다 — 그것이 갖춰지지 않으면 profile 을 켜도 엔진에는
+ * `service_identity: false` 가 가거나 확인이 `infra` 로 막히고, 사람은 「켰는데 왜 안 도나」 를
+ * 여기서 바로 본다. profile 마다 「이 과제로 확인」 이 엔진의 `auto_check` 와 같은 검사를 미리
+ * 보이고(꺼진 것도), 아래의 자동 실행 목록은 엔진이 받는 `auto_status` 와 같은 상태를 보인다.
  */
 
 import { useState } from 'react'
-import { Plus } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { Plus, RefreshCw } from 'lucide-react'
 
 import { autopipeApi } from '@/modules/autopipe/api'
-import type { AutoProfile, AutoProfileBody, AutoProfileVersion, AutoService } from '@/modules/autopipe/api'
+import type {
+  AutoCheck,
+  AutoMissingKind,
+  AutoProfile,
+  AutoProfileBody,
+  AutoProfileVersion,
+  AutoRunRow,
+  AutoRunState,
+  AutoService,
+} from '@/modules/autopipe/api'
 import { EmptyState } from '@/shared/components/EmptyState'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { PageHeader } from '@/shared/components/PageHeader'
@@ -49,6 +61,32 @@ const ACCOUNT_TEXT: Record<AutoService['account'], string> = {
   active: '서비스 계정이 준비되었습니다. 엔진은 이 계정의 위임 토큰(auto 범위)으로 부릅니다.',
 }
 
+const STATE_TEXT: Record<AutoRunState, string> = {
+  queued: '대기',
+  running: '진행 중',
+  done: '완료',
+  failed: '실패',
+  cancelled: '취소',
+}
+
+const STATE_CLASS: Record<AutoRunState, string> = {
+  queued: 'text-muted-foreground',
+  running: 'text-muted-foreground',
+  done: 'text-emerald-700 dark:text-emerald-400',
+  failed: 'text-destructive',
+  cancelled: 'text-muted-foreground',
+}
+
+/** 계약의 `missing[].kind` 를 사람 말로 — 무엇을 고쳐야 하는지의 갈래. */
+const MISSING_TEXT: Record<AutoMissingKind, string> = {
+  project_key: '과제',
+  revision: '개발 단계',
+  input: '입력',
+  human_input: '사람 확인',
+  infra: '설비',
+  permission: '권한',
+}
+
 function errorOf(caught: unknown): Error {
   return caught instanceof Error ? caught : new Error('알 수 없는 오류')
 }
@@ -57,6 +95,7 @@ export default function AutopipePage() {
   const service = useResource(() => autopipeApi.service(), [])
   const list = useResource(() => autopipeApi.list(), [])
   const [editing, setEditing] = useState<AutoProfile | 'new' | null>(null)
+  const [checking, setChecking] = useState<AutoProfile | null>(null)
   const [opened, setOpened] = useState<string | null>(null)
   const [error, setError] = useState<Error | null>(null)
 
@@ -110,6 +149,7 @@ export default function AutopipePage() {
                 </button>
                 <code className="text-muted-foreground text-xs">{profile.slug}</code>
                 <span className="text-muted-foreground text-xs">판 {profile.version}</span>
+                <span className="text-muted-foreground text-xs">설계점 {profile.points}개</span>
                 <span
                   className={
                     profile.enabled
@@ -120,6 +160,9 @@ export default function AutopipePage() {
                   {profile.enabled ? '켜짐' : '꺼짐'}
                 </span>
                 <span className="ml-auto flex gap-1">
+                  <Button size="sm" variant="outline" onClick={() => setChecking(profile)}>
+                    확인
+                  </Button>
                   <Button size="sm" variant="outline" onClick={() => toggle(profile)}>
                     {profile.enabled ? '끄기' : '켜기'}
                   </Button>
@@ -133,6 +176,10 @@ export default function AutopipePage() {
           ))}
         </ul>
       )}
+
+      <Runs />
+
+      {checking && <CheckDialog profile={checking} onClose={() => setChecking(null)} />}
 
       {editing && (
         <ProfileDialog
@@ -165,7 +212,152 @@ function ServiceCard({ service }: { service: AutoService }) {
         </span>
       </div>
       <p className="text-muted-foreground text-sm">{ACCOUNT_TEXT[service.account]}</p>
+      <p className={service.share_problem ? 'text-destructive text-sm' : 'text-muted-foreground text-sm'}>
+        {service.share_problem ??
+          '공유 폴더가 준비되었습니다. 다 만든 자동 실행은 이곳으로 저절로 내보냅니다.'}
+      </p>
     </section>
+  )
+}
+
+/** 자동 실행 — 최근 것부터. 이름을 누르면 DOE 화면(설계점 · 내보내기)으로 간다. */
+function Runs() {
+  const rows = useResource(() => autopipeApi.runs(), [])
+  return (
+    <section className="space-y-2" aria-label="자동 실행">
+      <div className="flex items-center gap-2">
+        <h2 className="text-sm font-medium">자동 실행</h2>
+        <span className="text-muted-foreground text-xs">최근 50개</span>
+        <Button size="sm" variant="ghost" className="ml-auto" onClick={() => rows.reload()}>
+          <RefreshCw className="mr-1 size-4" />
+          새로 고침
+        </Button>
+      </div>
+      {rows.error && <ErrorNotice error={rows.error} />}
+      {rows.data && rows.data.length === 0 && (
+        <p className="text-muted-foreground text-sm">아직 엔진이 건 실행이 없습니다.</p>
+      )}
+      {rows.data && rows.data.length > 0 && (
+        <ul className="divide-y rounded-md border">
+          {rows.data.map((row) => (
+            <RunItem key={row.run_ref} row={row} />
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+function RunItem({ row }: { row: AutoRunRow }) {
+  const subject = [row.project, row.revision].filter(Boolean).join(' · ')
+  return (
+    <li className="space-y-1 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Link to={`/doe/${row.run_ref}`} className="font-medium hover:underline">
+          {row.name}
+        </Link>
+        <span className={`text-xs ${STATE_CLASS[row.state]}`}>{STATE_TEXT[row.state]}</span>
+        <span className="text-muted-foreground ml-auto text-xs">{shownDateTime(row.created_at)}</span>
+      </div>
+      <div className="text-muted-foreground flex flex-wrap gap-x-3 text-xs">
+        <span>과제 {subject || '—'}</span>
+        <code>{row.profile}</code>
+        <span>
+          설계점 {row.points_done}/{row.points_total}
+          {row.points_failed > 0 && ` (실패 ${row.points_failed})`}
+        </span>
+        {row.exported_at && <span>내보냄 {shownDateTime(row.exported_at)}</span>}
+      </div>
+      {row.detail && (
+        <p className={row.state === 'failed' ? 'text-destructive text-xs' : 'text-muted-foreground text-xs'}>
+          {row.detail}
+        </p>
+      )}
+    </li>
+  )
+}
+
+/** 「이 과제로 확인」 — 엔진이 그 과제로 부르면 받을 답. 꺼진 profile 도 본다. */
+function CheckDialog({ profile, onClose }: { profile: AutoProfile; onClose: () => void }) {
+  const [project, setProject] = useState('')
+  const [answer, setAnswer] = useState<AutoCheck | null>(null)
+  const [error, setError] = useState<Error | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  async function run() {
+    setError(null)
+    setAnswer(null)
+    setBusy(true)
+    try {
+      setAnswer(await autopipeApi.check(project.trim(), profile.slug))
+    } catch (caught) {
+      setError(errorOf(caught))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>이 과제로 확인 — {profile.title}</DialogTitle>
+          <DialogDescription>
+            엔진이 이 과제로 이 profile 을 걸 때 받을 답을 미리 봅니다. 아무것도 만들지 않으며,
+            꺼진 profile 도 볼 수 있습니다.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void run()
+          }}
+        >
+          <div className="space-y-1.5">
+            <Label htmlFor="ap-project">과제 key</Label>
+            <Input
+              id="ap-project"
+              value={project}
+              placeholder="PLM 과제코드"
+              onChange={(event) => setProject(event.target.value)}
+            />
+          </div>
+          <Button type="submit" size="sm" disabled={busy || !project.trim()}>
+            확인
+          </Button>
+        </form>
+        {error && <ErrorNotice error={error} />}
+        {answer && <CheckAnswer answer={answer} />}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function CheckAnswer({ answer }: { answer: AutoCheck }) {
+  if (answer.ready) {
+    return (
+      <div className="space-y-1 rounded-md border p-3 text-sm">
+        <p className="text-emerald-700 dark:text-emerald-400">준비되었습니다 — 엔진이 걸 수 있습니다.</p>
+        <ul className="text-muted-foreground text-xs">
+          {answer.inputs.map((one) => (
+            <li key={one.kind}>
+              {one.kind === 'compcore_work' ? '작업' : 'profile'} <code>{one.ref}</code>
+            </li>
+          ))}
+        </ul>
+      </div>
+    )
+  }
+  return (
+    <ul className="space-y-1 rounded-md border p-3 text-sm" aria-label="빠진 것">
+      {answer.missing.map((one) => (
+        <li key={`${one.kind}-${one.name}`}>
+          <span className="text-destructive mr-2 text-xs">{MISSING_TEXT[one.kind]}</span>
+          {one.why}
+        </li>
+      ))}
+    </ul>
   )
 }
 

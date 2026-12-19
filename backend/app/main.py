@@ -248,6 +248,7 @@ def register_platform() -> None:
     scopes.register_write_scope("/api/auto", "auto")
     # 확인은 본문이 있어 POST 일 뿐 읽기다 — 아무것도 바꾸지 않는다(ADR 0016 의 4).
     scopes.register_read_only_post("/api/auto/check")
+    scopes.register_read_only_post("/api/auto/admin/check")
 
 
 def _mount_spa(app: FastAPI, settings: Settings) -> None:

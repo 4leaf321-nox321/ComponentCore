@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 
 import AutopipePage from '@/modules/autopipe/AutopipePage'
 
@@ -17,9 +18,35 @@ const PROFILE = {
     content_sha256: 'a'.repeat(64),
     created_at: '2026-12-19T00:00:00Z',
   },
+  points: 3,
   created_at: '2026-12-19T00:00:00Z',
   updated_at: '2026-12-19T00:00:00Z',
 }
+
+const RUN = {
+  run_ref: 'r1',
+  name: '브래킷 · bracket-doe',
+  project: 'FAKE-TASK-001',
+  revision: 'dv1',
+  profile: 'bracket-doe@2',
+  work_id: 'w1',
+  work_name: '브래킷',
+  state: 'failed',
+  export_state: 'failed',
+  detail: '30분 동안 내보내지 못했습니다 — 막힘',
+  points_total: 3,
+  points_done: 2,
+  points_failed: 1,
+  created_at: '2026-12-20T00:00:00Z',
+  exported_at: null,
+}
+
+const page = () =>
+  render(
+    <MemoryRouter>
+      <AutopipePage />
+    </MemoryRouter>,
+  )
 
 test('서비스 계정이 없으면 왜 엔진에 안 보이는지 말하고, profile 을 켠다', async () => {
   const posts: { url: string; body: unknown }[] = []
@@ -31,17 +58,26 @@ test('서비스 계정이 없으면 왜 엔진에 안 보이는지 말하고, pr
       return json({ ...PROFILE, enabled: body.enabled })
     }
     if (url.endsWith('/auto/admin/service')) {
-      return json({ email: 'svc@example.local', account: 'missing', service_identity: false })
+      return json({
+        email: 'svc@example.local',
+        account: 'missing',
+        service_identity: false,
+        share_problem: '공유 폴더에 표지(.compcore-share)가 없습니다. 마운트가 빠졌을 수 있습니다: F:\\DOE',
+      })
     }
     if (url.endsWith('/auto/admin/profiles')) return json([PROFILE])
+    if (url.endsWith('/auto/admin/runs')) return json([])
     return json({ error: { code: 'X', message: '없음' } }, 500)
   })
-  render(<AutopipePage />)
+  page()
   expect(await screen.findByText(/그 이메일의 계정이 없습니다/)).toBeInTheDocument()
   expect(screen.getByText('준비 안 됨')).toBeInTheDocument()
   expect(await screen.findByText('브래킷 두께 훑기')).toBeInTheDocument()
   expect(screen.getByText('판 2')).toBeInTheDocument()
+  expect(screen.getByText('설계점 3개')).toBeInTheDocument()
   expect(screen.getByText('꺼짐')).toBeInTheDocument()
+  expect(screen.getByText(/공유 폴더에 표지\(\.compcore-share\)가 없습니다/)).toBeInTheDocument()
+  expect(await screen.findByText('아직 엔진이 건 실행이 없습니다.')).toBeInTheDocument()
 
   fireEvent.click(screen.getByRole('button', { name: '켜기' }))
   await waitFor(() => expect(posts).toHaveLength(1))
@@ -58,13 +94,15 @@ test('새 profile — 내용이 JSON 이 아니면 보내지 않고, 맞으면 �
       return json(PROFILE, 201)
     }
     if (url.endsWith('/auto/admin/service')) {
-      return json({ email: 'svc@example.local', account: 'active', service_identity: true })
+      return json({ email: 'svc@example.local', account: 'active', service_identity: true, share_problem: null })
     }
     if (url.endsWith('/auto/admin/profiles')) return json([])
+    if (url.endsWith('/auto/admin/runs')) return json([])
     return json({ error: { code: 'X', message: '없음' } }, 500)
   })
-  render(<AutopipePage />)
+  page()
   expect(await screen.findByText('준비됨')).toBeInTheDocument()
+  expect(screen.getByText(/공유 폴더가 준비되었습니다/)).toBeInTheDocument()
   expect(await screen.findByText('profile 이 없습니다')).toBeInTheDocument()
 
   fireEvent.click(screen.getByRole('button', { name: 'profile 생성' }))
@@ -85,4 +123,70 @@ test('새 profile — 내용이 JSON 이 아니면 보내지 않고, 맞으면 �
     title: '브래킷 두께 훑기',
     body: { factors: [], method: 'lhs', samples: 10 },
   })
+})
+
+test('자동 실행 목록 — 엔진이 받는 상태 · 점 수 · 까닭을 보이고 이름은 DOE 화면으로 간다', async () => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input)
+    if (url.endsWith('/auto/admin/service')) {
+      return json({ email: 'svc@example.local', account: 'active', service_identity: true, share_problem: null })
+    }
+    if (url.endsWith('/auto/admin/profiles')) return json([PROFILE])
+    if (url.endsWith('/auto/admin/runs')) return json([RUN])
+    return json({ error: { code: 'X', message: '없음' } }, 500)
+  })
+  page()
+  const runs = await screen.findByRole('region', { name: '자동 실행' })
+  const link = await within(runs).findByRole('link', { name: '브래킷 · bracket-doe' })
+  expect(link).toHaveAttribute('href', '/doe/r1')
+  expect(within(runs).getByText('실패')).toBeInTheDocument()
+  expect(within(runs).getByText('과제 FAKE-TASK-001 · dv1')).toBeInTheDocument()
+  expect(within(runs).getByText('bracket-doe@2')).toBeInTheDocument()
+  expect(within(runs).getByText('설계점 2/3 (실패 1)')).toBeInTheDocument()
+  expect(within(runs).getByText('30분 동안 내보내지 못했습니다 — 막힘')).toBeInTheDocument()
+})
+
+test('이 과제로 확인 — 꺼진 profile 로 과제를 넣어 엔진이 받을 답을 미리 본다', async () => {
+  const asked: unknown[] = []
+  let ready = false
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input)
+    if (init?.method === 'POST' && url.endsWith('/auto/admin/check')) {
+      asked.push(JSON.parse(String(init.body)))
+      return ready
+        ? json({
+            ready: true,
+            missing: [],
+            inputs: [
+              { kind: 'compcore_work', ref: 'w1@1', sha256: 'b'.repeat(64) },
+              { kind: 'compcore_profile', ref: 'bracket-doe@2', sha256: 'a'.repeat(64) },
+            ],
+          })
+        : json({
+            ready: false,
+            missing: [{ kind: 'human_input', name: 'work', why: '과제에 태그된 작업이 둘입니다' }],
+            inputs: [],
+          })
+    }
+    if (url.endsWith('/auto/admin/service')) {
+      return json({ email: 'svc@example.local', account: 'active', service_identity: true, share_problem: null })
+    }
+    if (url.endsWith('/auto/admin/profiles')) return json([PROFILE])
+    if (url.endsWith('/auto/admin/runs')) return json([])
+    return json({ error: { code: 'X', message: '없음' } }, 500)
+  })
+  page()
+  await screen.findByText('브래킷 두께 훑기')
+  fireEvent.click(screen.getByRole('button', { name: '확인' }))
+  const dialog = await screen.findByRole('dialog')
+  fireEvent.change(within(dialog).getByLabelText('과제 key'), { target: { value: ' FAKE-TASK-001 ' } })
+  fireEvent.click(within(dialog).getByRole('button', { name: '확인' }))
+  expect(await within(dialog).findByText('과제에 태그된 작업이 둘입니다')).toBeInTheDocument()
+  expect(within(dialog).getByText('사람 확인')).toBeInTheDocument()
+  expect(asked).toEqual([{ project: 'FAKE-TASK-001', profile: 'bracket-doe' }])
+
+  ready = true
+  fireEvent.click(within(dialog).getByRole('button', { name: '확인' }))
+  expect(await within(dialog).findByText(/준비되었습니다 — 엔진이 걸 수 있습니다/)).toBeInTheDocument()
+  expect(within(dialog).getByText('w1@1')).toBeInTheDocument()
 })
