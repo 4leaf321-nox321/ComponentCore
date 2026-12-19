@@ -148,3 +148,13 @@ class AutoSubmitOut(BaseModel):
     state: RunState
     created: bool
     """새로 만들었나. 같은 키로 다시 오면 false 이고 같은 `run_ref` 다."""
+
+
+class AutoStatusOut(BaseModel):
+    state: RunState
+    progress: float | None = None
+    """(성공한 점 + 실패한 점) ÷ 전체 — 0 ~ 1."""
+    detail: str | None = None
+    """사람이 읽을 한 줄 — `failed` · `cancelled` 면 까닭, 내보내기를 다시 시도하는 중이면 그
+    까닭."""
+    updated_at: str | None = None

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import exists, func, literal, or_, select
+from sqlalchemy import text as sql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, object_session
 from sqlalchemy.sql import ColumnElement
@@ -996,7 +997,8 @@ def create_study(
     - `compare=False` — 같은 열쇠가 있으면 내용을 견주지 않고 그것을 준다. 첫 호출과 재시도
       사이에 작업 버전이 바뀌어도 같은 스터디가 간다.
     - `source_meta` — 어디서 왔나(`study.json` 이 싣는다).
-    - `before_commit` — 스터디와 **같은 트랜잭션**에 넣을 것(자동 실행 기록).
+    - `before_commit` — 스터디와 **같은 트랜잭션**에 넣을 것(자동 실행 기록). 작업 큐에
+      넣기 전에 부른다(그것이 커밋한다).
 
     같은 열쇠로 처음 두 번이 동시에 오면 유일 색인 충돌을 잡아 먼저 생긴 것을 준다 —
     `compare` 면 지금처럼 내용을 견주고, 다르면 DOE-18 이다.
@@ -1092,6 +1094,9 @@ def create_study(
         for number, row in enumerate(rows, start=1):
             db.add(DoePoint(study_id=study.id, number=number, params=row, status="pending"))
         db.flush()
+        if before_commit is not None:
+            # 작업 큐에 넣는 것이 커밋한다 — 그 **앞에** 넣어야 스터디와 한 트랜잭션이다.
+            before_commit(study)
         job = jobs.enqueue(
             db,
             kind=JOB_KIND,
@@ -1102,8 +1107,6 @@ def create_study(
             options={},
         )
         study.job_id = job.id
-        if before_commit is not None:
-            before_commit(study)
         db.commit()
     except IntegrityError as failure:
         # **같은 열쇠로 동시에 둘** — 앞의 조회는 둘 다 비었고, 유일 색인이 하나를 막았다.
@@ -1780,10 +1783,67 @@ def delete_study(db: Session, study: DoeStudy) -> None:
     db.commit()
 
 
-def export_study(db: Session, study: DoeStudy) -> DoeStudy:
+#: 스터디 내보내기 잠금의 이름 공간 — 두 수 꼴(`pg_try_advisory_xact_lock(int, int)`)의 첫
+#: 수. 둘째 수는 스터디 id 의 앞 4바이트다.
+EXPORT_LOCK_SPACE = 160016
+
+
+#: `study.json` 이 스스로 채우는 칸 — 출처(`source_meta`)가 이 이름이면 싣지 않는다.
+_STUDY_JSON_CORE = frozenset(
+    {
+        "id",
+        "name",
+        "compcore_version",
+        "description",
+        "method",
+        "samples",
+        "seed",
+        "factors",
+        "constraints",
+        "measures",
+        "batches",
+        "checks",
+        "recipe",
+        "conditions",
+        "owner",
+        "requested_by",
+        "cloned_from",
+        "ontology",
+        "work_id",
+        "created_at",
+    }
+)
+
+
+def export_lock(db: Session, study_id: uuid.UUID) -> bool:
+    """이 스터디의 공유 폴더를 **지금 이 트랜잭션만** 만진다 — 잡았으면 True.
+
+    사람의 「보내기」 · 저절로 내보내기 · 정리(`cleanup_exports`)가 같은 잠금을 본다(ADR 0016
+    의 6). 트랜잭션 잠금이라 커밋 · 되돌리기에 저절로 풀린다 — 잡은 쪽이 죽어도 남지 않는다.
+    기다리지 않는다."""
+    key = int.from_bytes(study_id.bytes[:4], "big", signed=True)
+    return bool(
+        db.scalar(
+            sql("SELECT pg_try_advisory_xact_lock(:space, :key)"),
+            {"space": EXPORT_LOCK_SPACE, "key": key},
+        )
+    )
+
+
+def export_study(db: Session, study: DoeStudy, *, auto: bool = False) -> DoeStudy:
     """서버 보관 폴더를 공유 폴더로 **복사**한다. 다시 누르면 덮어쓴다(같은 이름 폴더).
 
-    만들기가 끝나야 보낸다 — 만드는 중에 보내면 해석이 반쪽짜리 표를 읽는다."""
+    만들기가 끝나야 보낸다 — 만드는 중에 보내면 해석이 반쪽짜리 표를 읽는다.
+
+    `auto` 는 저절로 내보내기(ADR 0016 의 6) — 공유 폴더 맨 위에 표지(`SHARE_MARKER`)가 있어야
+    한다. 마운트가 빠진 서버의 로컬 디스크에 써 놓고 「다 됐다」 고 답하지 않으려는 것이다.
+    사람의 「보내기」 는 지금처럼 폴더를 만들어서라도 쓴다(그 사람이 화면에서 경로를 본다)."""
+    if not export_lock(db, study.id):
+        raise AppError(
+            code("DOE", 31),
+            "다른 곳에서 이 DOE 를 내보내는 중입니다. 잠시 후 다시 시도하십시오.",
+            status=409,
+        )
     job = db.get(Job, study.job_id) if study.job_id else None
     if job is None or job.status not in ("done", "failed"):
         raise AppError(
@@ -1800,6 +1860,10 @@ def export_study(db: Session, study: DoeStudy) -> DoeStudy:
             if made
             else "내보낼 파일이 없습니다. 생성된 설계점이 없습니다.",
         )
+    if auto:
+        problem = share_problem()
+        if problem:
+            raise AppError(code("DOE", 1), problem)
     root = check_root()
     target = files.study_dir(root, study.name, str(study.id))
     try:
@@ -1877,6 +1941,9 @@ def cleanup_exports(db: Session, *, dry_run: bool = False) -> dict[str, Any]:
     for study in expired_exports(db):
         folder = Path(study.export_dir)
         if not dry_run:
+            if not export_lock(db, study.id):
+                # 지금 내보내는 중 — 방금 놓인 폴더를 지우지 않는다. 다음 정리에 본다.
+                continue
             shutil.rmtree(folder, ignore_errors=True)
             study.export_dir = ""
             study.exported_at = None
@@ -3216,6 +3283,16 @@ def run_job(
                 # **이은 기준정보** — 대상 작업의 태그와, 그 작업에서 나온 부품 · 지그의
                 # 기준정보 칸(적용 모델 …). 해석 쪽이 폴더만 보고 「무엇의 해석인가」 를 안다.
                 "ontology": ontology,
+                # 어느 작업에서 · 언제(ADR 0016 의 10).
+                "work_id": str(study.work_id) if study.work_id else None,
+                "created_at": study.created_at.isoformat() if study.created_at else None,
+                # **어디서 왔나** — 자동 실행이면 `auto`(subject · profile · 판). 뜻은 모르고
+                # 나르기만 한다. 위의 칸을 덮지 않는다.
+                **{
+                    key: value
+                    for key, value in (study.source_meta or {}).items()
+                    if key not in _STUDY_JSON_CORE
+                },
             },
         )
         files.write_conditions(folder, study.conditions)

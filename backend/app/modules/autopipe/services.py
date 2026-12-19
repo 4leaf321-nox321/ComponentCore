@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import version as app_version
@@ -33,6 +36,7 @@ from app.modules.autopipe.schemas import (
     AutoProfileOut,
     AutoProfileVersionOut,
     AutoServiceOut,
+    AutoStatusOut,
     AutoSubmitIn,
     AutoSubmitOut,
     InputOut,
@@ -42,7 +46,7 @@ from app.modules.autopipe.schemas import (
 )
 from app.modules.cad import services as cad
 from app.modules.doe import services as doe
-from app.modules.doe.models import DoeStudy
+from app.modules.doe.models import DoePoint, DoeStudy
 from app.modules.jobs.models import Job
 from app.modules.objects.models import ObjectInstance, ObjectLink
 from app.modules.ontology.models import ObjectType
@@ -50,6 +54,8 @@ from app.modules.tagging.models import TAG_RELATION
 from app.modules.works.models import Work, WorkVersion
 from app.shared import audit
 from app.shared.errors import AppError, Forbidden, NotFound, code
+
+logger = logging.getLogger(__name__)
 
 #: 자동 파이프라인 범위 — `/api/auto/` 아래만 읽고 쓴다(`main.register_platform`).
 SCOPE = "auto"
@@ -695,3 +701,141 @@ def submit(db: Session, service: User, ask: AutoSubmitIn) -> AutoSubmitOut:
         state=run_state(db, study, _run_of(db, study)),
         created=not existed,
     )
+
+
+# --- 자동 실행 찾기 · 상태 --------------------------------------------------------------
+
+
+def run_by_ref(db: Session, run_ref: str) -> tuple[DoeStudy, AutoRun]:
+    """`run_ref`(스터디 id) → 스터디와 자동 실행. 모르는 값이거나 사람이 만든 스터디면
+    `not_found` 다 — 자동 실행이 아닌 스터디는 이 길로 보이지 않는다."""
+    try:
+        study_id = uuid.UUID(run_ref)
+    except ValueError:
+        study_id = None
+    run = db.scalar(select(AutoRun).where(AutoRun.study_id == study_id)) if study_id else None
+    study = db.get(DoeStudy, study_id) if run is not None and study_id else None
+    if run is None or study is None:
+        raise NotFound(
+            code("AUTO", 9),
+            f"모르는 run_ref 이거나 자동 실행이 아닙니다: {run_ref[:80]}",
+            details=_reason("not_found"),
+        )
+    return study, run
+
+
+def _point_counts(db: Session, study: DoeStudy) -> tuple[int, int]:
+    """(성공한 점, 실패한 점) — DB 에서 센다."""
+    counted: dict[str, int] = {
+        str(name): int(how_many)
+        for name, how_many in db.execute(
+            select(DoePoint.status, func.count())
+            .where(DoePoint.study_id == study.id)
+            .group_by(DoePoint.status)
+        ).all()
+    }
+    return int(counted.get("ok", 0)), int(counted.get("failed", 0))
+
+
+def status(db: Session, run_ref: str) -> AutoStatusOut:
+    """`auto_status` — 읽기만 한다. 여기서 내보내지 않는다(ADR 0016 의 7)."""
+    study, run = run_by_ref(db, run_ref)
+    state = run_state(db, study, run)
+    ok, failed = _point_counts(db, study)
+    detail: str | None = None
+    if state in ("failed", "cancelled"):
+        detail = run.export_error or None
+    elif run.export_error:
+        detail = f"내보내기를 다시 시도하는 중입니다 — {run.export_error}"
+    stamp = run.updated_at or run.created_at
+    return AutoStatusOut(
+        state=state,
+        progress=round((ok + failed) / study.point_count, 4) if study.point_count else None,
+        detail=detail,
+        updated_at=stamp.isoformat() if stamp else None,
+    )
+
+
+# --- 저절로 내보내기(ADR 0016 의 6) ----------------------------------------------------
+
+#: 첫 시도부터 이만큼 지나면 `failed` 로 하고 까닭을 남긴다.
+EXPORT_GIVE_UP = timedelta(minutes=30)
+
+#: 한 바퀴에 몇 개까지 — 큰 스터디 여럿이 한 바퀴를 오래 붙잡지 않게. 남은 것은 다음 바퀴.
+EXPORT_BATCH = 10
+
+
+def export_waiting(db: Session, *, now: datetime | None = None) -> dict[str, int]:
+    """내보내기를 기다리는 자동 실행을 한 바퀴 — 옮긴 상태별 개수.
+
+    워커의 살림살이가 30초마다 부른다(자문 잠금 `doe-auto-export` 를 잡은 한 서버만). 생성이
+    끝난 것만 집는다. 워커가 재시작해도 `waiting` 이 DB 에 남아 다음 바퀴에 잇는다."""
+    moved: Counter[str] = Counter()
+    rows = list(
+        db.scalars(
+            select(AutoRun)
+            .where(AutoRun.export_state == "waiting")
+            .order_by(AutoRun.created_at)
+            .limit(EXPORT_BATCH)
+        )
+    )
+    for run in rows:
+        moved[_advance(db, run, now or datetime.now(UTC))] += 1
+    return dict(moved)
+
+
+def _finish(db: Session, run: AutoRun, state: str, why: str = "") -> str:
+    run.export_state = state
+    run.export_error = why
+    db.commit()
+    return state
+
+
+def _advance(db: Session, run: AutoRun, now: datetime) -> str:
+    """자동 실행 하나를 한 걸음 — 생성 결과를 보고 내보내거나 끝을 적는다.
+
+    | 생성 결과 | 할 일 |
+    | done, 성공한 점이 하나 이상 | 내보낸다 → exported |
+    | done, 성공한 점이 없다 | failed(모든 점 실패) |
+    | failed | failed(작업의 까닭) |
+    | cancelled | cancelled |
+
+    내보내기가 막히면(표지가 없다 · 다른 곳이 내보내는 중 · 쓰지 못함) 다음 바퀴에 다시 한다.
+    처음 시도부터 30분이 지나면 failed 다."""
+    study = db.get(DoeStudy, run.study_id)
+    job = db.get(Job, study.job_id) if study is not None and study.job_id else None
+    if study is None or job is None:
+        return _finish(db, run, "failed", "생성 작업을 찾을 수 없습니다.")
+    if job.status in ("queued", "running"):
+        return "waiting"
+    if job.status == "cancelled":
+        return _finish(db, run, "cancelled", job.error or "생성이 취소되었습니다.")
+    if job.status == "failed":
+        return _finish(
+            db, run, "failed", f"생성 실패: {job.error or '까닭을 남기지 않았습니다.'}"
+        )
+    ok, failed = _point_counts(db, study)
+    if ok == 0:
+        return _finish(db, run, "failed", f"모든 설계점이 실패했습니다({failed}개).")
+    started = run.export_started_at or now
+    run.export_started_at = started
+    run.export_tries += 1
+    db.commit()
+    try:
+        doe.export_study(db, study, auto=True)
+    except Exception as failure:  # 무엇이든 — 바퀴를 멈추지 않고 다시 시도하거나 끝을 적는다
+        db.rollback()
+        why = (
+            f"[{failure.code}] {failure.message}"
+            if isinstance(failure, AppError)
+            else f"{type(failure).__name__}: {failure}"
+        )
+        if not isinstance(failure, AppError):
+            logger.exception("자동 내보내기 중 예외 (스터디 %s)", run.study_id)
+        if now - started >= EXPORT_GIVE_UP:
+            return _finish(db, run, "failed", f"30분 동안 내보내지 못했습니다 — {why}")
+        run.export_error = why
+        db.commit()
+        return "waiting"
+    run.exported_at = study.exported_at
+    return _finish(db, run, "exported")

@@ -876,6 +876,18 @@ def test_auto_submit_은_키까지_넘기고_not_ready_는_missing_을_싣는다
     assert body["error"] == "not_ready" and body["missing"] == missing
 
 
+def test_auto_status_는_run_ref_를_마디_하나로_넣는다(monkeypatch: pytest.MonkeyPatch) -> None:
+    answer = {"state": "running", "progress": 0.5, "detail": None, "updated_at": None}
+    seen = _gateway_serve(monkeypatch, lambda _r: httpx.Response(200, json=answer))
+    got = _through_fastmcp("auto_status", {"run_ref": "abc"}, "Bearer svc")
+    assert got.isError is False and _auto_body(got) == answer
+    assert seen[0].method == "GET" and seen[0].url.path == "/api/auto/runs/abc/status"
+
+    # 마디를 늘리는 값은 백엔드에 닿기 전에 막힌다 — `bad_request`.
+    got = _through_fastmcp("auto_status", {"run_ref": "../profiles"}, "Bearer svc")
+    assert got.isError is True and _auto_body(got)["error"] == "bad_request"
+
+
 def _auto_body_of(request: httpx.Request) -> Any:
     import json
 
@@ -885,7 +897,7 @@ def _auto_body_of(request: httpx.Request) -> Any:
 def test_auto_도구의_읽기_표시는_제출만_빼고_단다() -> None:
     tools = {one.name: one for one in asyncio.run(server.mcp.list_tools())}
     autos = {name for name in tools if name.startswith("auto_")}
-    assert {"auto_profiles", "auto_check", "auto_submit"} <= autos
+    assert {"auto_profiles", "auto_check", "auto_submit", "auto_status"} <= autos
     submit = tools["auto_submit"].annotations
     assert submit is not None and submit.destructiveHint is False
     for name in autos:

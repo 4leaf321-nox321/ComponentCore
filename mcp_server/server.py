@@ -3585,6 +3585,14 @@ async def auto_submit(
     )
 
 
+@mcp.tool(annotations=_AUTO_READ)
+async def auto_status(ctx: Context, run_ref: str) -> Any:
+    """**자동 파이프라인 엔진 전용.** `auto_submit` 이 준 `run_ref` 의 상태 — `queued` ·
+    `running`(만드는 중이거나 공유 폴더로 내보내기를 기다리는 중) · `done`(공유 폴더에 놓임) ·
+    `failed` · `cancelled`, 그리고 `progress`(0~1) · `detail`. 읽기만 한다."""
+    return await _auto(ctx, "GET", f"/api/auto/runs/{_seg(run_ref)}/status")
+
+
 # **기준정보 도구를 붙인다 — `mcp.run()` 보다 앞이어야 한다**(그 뒤의 등록은 운영에서 안
 # 붙는다, SP 가 겪은 것). 시험이 이 순서를 지킨다(`tests/test_ontology.py`).
 ontology.register(mcp)

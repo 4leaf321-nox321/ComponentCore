@@ -8727,6 +8727,49 @@
         }
       }
     },
+    "/api/auto/runs/{run_ref}/status": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Status",
+        "description": "자동 실행의 상태 — 만드는 중 · 내보내기를 기다리는 중은 `running`, 공유 폴더에 놓였으면\n`done`.",
+        "operationId": "auto_status_api_auto_runs__run_ref__status_get",
+        "parameters": [
+          {
+            "name": "run_ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoStatusOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auto/admin/service": {
       "get": {
         "tags": [
@@ -28108,6 +28151,59 @@
         ],
         "title": "AutoServiceOut",
         "description": "관리 화면의 서비스 계정 상태 — 무엇이 빠져 `service_identity` 가 거짓인지 보인다."
+      },
+      "AutoStatusOut": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "title": "State"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "AutoStatusOut"
       },
       "AutoSubject": {
         "properties": {

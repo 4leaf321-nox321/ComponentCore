@@ -419,39 +419,61 @@ def execute(db: Session, job: Job, *, worker_id: str) -> Job:
         if _cancel_requested(db, job.id):
             raise registry.Cancelled(detail or name)
 
+    ending: dict[str, Any] = {}
+    made: list[registry.ArtifactSpec] = []
     try:
         if _cancel_requested(db, job.id):
             raise registry.Cancelled("시작 전")
         outcome = registry.resolve(job.kind)(job.input, job.options, out_dir, progress)
     except registry.Cancelled as stop:
-        job.status = "cancelled"
-        job.error = f"취소되었습니다(중단 시점: {stop})." if str(stop) else "취소되었습니다."
+        ending = {
+            "status": "cancelled",
+            "error": f"취소되었습니다(중단 시점: {stop})." if str(stop) else "취소되었습니다.",
+        }
         logger.info("작업 취소 (%s %s): %s", job.kind, job.id, stop)
     except registry.UserFacingError as failure:
-        job.status = "failed"
-        job.error = str(failure)
+        ending = {"status": "failed", "error": str(failure)}
         logger.warning("작업 실패 (%s %s): %s", job.kind, job.id, failure)
     except Exception as failure:
-        job.status = "failed"
-        job.error = f"실행 중 오류가 발생했습니다: {type(failure).__name__}: {failure}"
+        ending = {
+            "status": "failed",
+            "error": f"실행 중 오류가 발생했습니다: {type(failure).__name__}: {failure}",
+        }
         logger.exception("작업 중 예외 (%s %s)", job.kind, job.id)
     else:
-        job.status = "done"
-        job.summary = outcome.summary
-        for spec in outcome.artifacts:
-            db.add(
-                Artifact(
-                    job_id=job.id,
-                    work_id=job.work_id,
-                    owner_id=job.requested_by_id,
-                    kind=spec.kind,
-                    filename=spec.path.name,
-                    path=filestore.relative_to_root(spec.path),
-                    content_type=spec.content_type,
-                    size_bytes=spec.path.stat().st_size,
-                )
+        ending = {"status": "done", "summary": outcome.summary}
+        made = list(outcome.artifacts)
+    # **아직 내 작업일 때만 끝을 적는다**(ADR 0016 의 6). 신호가 끊겨 되살린 작업은 다른
+    # 워커가 다시 집는다(`worker_id` 가 바뀐다). 옛 워커가 늦게 끝나 「끝났다」 로 덮으면,
+    # 다시 도는 쪽이 아직 쓰는 결과를 끝난 것으로 읽는다(저절로 내보내기가 반쪽을 보낸다).
+    mine = db.execute(
+        update(Job)
+        .where(Job.id == job.id, Job.worker_id == worker_id, Job.status == "running")
+        .values(**ending, finished_at=_now())
+        .execution_options(synchronize_session=False)
+    )
+    if not int(getattr(mine, "rowcount", 0) or 0):
+        db.rollback()
+        logger.warning(
+            "작업 %s 은(는) 이제 이 워커(%s)의 것이 아닙니다 — 결과를 적지 않습니다",
+            job.id,
+            worker_id,
+        )
+        db.refresh(job)
+        return job
+    for spec in made:
+        db.add(
+            Artifact(
+                job_id=job.id,
+                work_id=job.work_id,
+                owner_id=job.requested_by_id,
+                kind=spec.kind,
+                filename=spec.path.name,
+                path=filestore.relative_to_root(spec.path),
+                content_type=spec.content_type,
+                size_bytes=spec.path.stat().st_size,
             )
-    job.finished_at = _now()
+        )
     db.commit()
     db.refresh(job)
     return job

@@ -47,6 +47,8 @@ class PlatformChores:
     #: 해석 쪽 능력표의 차례를 보는 간격 — 받을지는 DB 에 남은 마지막 시도로 정한다(간격은
     #: `CAPABILITIES_REFRESH_HOURS`). 여기서는 자주 보기만 한다.
     CAPABILITIES_CHECK_EVERY = 600.0
+    #: 자동 파이프라인의 저절로 내보내기(ADR 0016 의 6) — 생성이 끝난 자동 실행을 공유 폴더로.
+    AUTO_EXPORT_EVERY = 30.0
     GC_FIRST_AFTER = 3600.0
 
     def __init__(self, worker_id: str) -> None:
@@ -60,6 +62,8 @@ class PlatformChores:
         self._last_purge = float("-inf")
         self._last_webhook = float("-inf")
         self._last_capabilities = float("-inf")
+        self._last_auto_export = float("-inf")
+        self._export_thread: threading.Thread | None = None
         hours = get_settings().filestore_gc_hours
         self._gc_every = hours * 3600.0 if hours > 0 else 0.0
         self._last_gc = now - max(self._gc_every - self.GC_FIRST_AFTER, 0.0)
@@ -98,6 +102,15 @@ class PlatformChores:
         if now - self._last_capabilities >= self.CAPABILITIES_CHECK_EVERY:
             self._last_capabilities = now
             self._step("해석 쪽 능력표 저절로 받기", self._capabilities)
+        if now - self._last_auto_export >= self.AUTO_EXPORT_EVERY:
+            # **따로 돈다** — 큰 스터디를 복사하는 동안 바퀴(작업 집기)가 멎지 않게. 앞 바퀴가
+            # 아직 돌면 건너뛴다(두 서버 사이는 자문 잠금이 가른다).
+            self._last_auto_export = now
+            if self._export_thread is None or not self._export_thread.is_alive():
+                self._export_thread = threading.Thread(
+                    target=_auto_export, name="doe-auto-export", daemon=True
+                )
+                self._export_thread.start()
         if self._gc_every and now - self._last_gc >= self._gc_every:
             # **따로 돈다** — 큰 저장소를 훑는 동안 바퀴(박동 · 작업)가 멎지 않게.
             self._last_gc = now
@@ -156,6 +169,27 @@ class PlatformChores:
         if worked:
             self._last_beat = time.monotonic()
         return worked
+
+
+def _auto_export() -> None:
+    """자동 실행 내보내기 한 바퀴 — 바퀴와 **다른 스레드**에서, 한 서버만
+    (`doe-auto-export`)."""
+    from app.modules.autopipe import services as autopipe
+    from app.shared import singleton
+
+    try:
+        with singleton.held("doe-auto-export") as db:
+            if db is None:
+                return
+            moved = autopipe.export_waiting(db)
+    except Exception:
+        logger.exception(
+            "살림살이 「자동 파이프라인 저절로 내보내기」 실패 — 다음 차례에 다시"
+        )
+        return
+    ended = {state: count for state, count in moved.items() if state != "waiting"}
+    if ended:
+        logger.info("자동 파이프라인 저절로 내보내기: %s", ended)
 
 
 def _clean_orphans() -> None:

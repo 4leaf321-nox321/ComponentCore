@@ -7,6 +7,7 @@
 - `POST /auto/check` — `auto_check`. **서비스 계정이 `auto` 범위로**만 부른다. 읽기만 한다.
 - `POST /auto/submit` — `auto_submit`. 같은 조건. 새로 내도 같은 키로 다시 와도 200 이고
   `created` 가 가른다.
+- `GET /auto/runs/{run_ref}/status` — `auto_status`. 같은 조건. 읽기만 한다.
 
 서비스 계정 토큰(`auto` 범위)은 이 경로 아래만 읽고 쓴다(`main.register_platform`).
 """
@@ -29,6 +30,7 @@ from app.modules.autopipe.schemas import (
     AutoProfilePatch,
     AutoProfileVersionOut,
     AutoServiceOut,
+    AutoStatusOut,
     AutoSubmitIn,
     AutoSubmitOut,
 )
@@ -69,6 +71,19 @@ def auto_submit(
     내보낸다. 같은 `idem_key` 면 새로 만들지 않고 같은 `run_ref` 를 준다."""
     services.require_service(user, granted_scopes(request))
     return services.submit(db, user, payload)
+
+
+@router.get("/runs/{run_ref}/status", response_model=AutoStatusOut)
+def auto_status(
+    run_ref: str,
+    request: Request,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> AutoStatusOut:
+    """자동 실행의 상태 — 만드는 중 · 내보내기를 기다리는 중은 `running`, 공유 폴더에 놓였으면
+    `done`."""
+    services.require_service(user, granted_scopes(request))
+    return services.status(db, run_ref)
 
 
 @router.get("/admin/service", response_model=AutoServiceOut)

@@ -7,10 +7,12 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.modules.jobs import registry, services
+from app.modules.jobs.models import Job
 from tests.api.conftest import Signed, make_user
 
 
@@ -94,6 +96,28 @@ def test_사람이_읽을_수_있는_실패는_메시지_그대로(
     done = services.execute(db, job, worker_id="t")
     assert done.status == "failed"
     assert done.error == "바닥면이 없습니다"
+
+
+def test_다른_워커가_다시_집은_작업은_옛_워커가_끝으로_덮지_않는다(
+    db: Session, member: Signed, worker_mode: Any
+) -> None:
+    """신호가 끊겨 되살린 작업을 다른 워커가 집었다 — 옛 워커가 늦게 끝나도 그 결과는
+    적히지 않고, 작업은 새 워커의 것으로 남는다(ADR 0016 의 6)."""
+
+    def slow(_: dict[str, Any], __: dict[str, Any], ___: Path, ____: Any) -> registry.Outcome:
+        # 도는 사이에 다른 워커가 다시 집었다.
+        db.execute(update(Job).where(Job.kind == "test-reclaimed").values(worker_id="새-워커"))
+        db.commit()
+        return registry.Outcome(summary={"by": "옛-워커"})
+
+    registry.register("test-reclaimed", slow)
+    user = make_user(db, label="r", is_system_admin=False)
+    job = services.enqueue(
+        db, kind="test-reclaimed", requested_by=user, work_id=None, input={}, options={}
+    )
+    done = services.execute(db, job, worker_id="옛-워커")
+    assert done.status == "running" and done.worker_id == "새-워커"
+    assert done.summary is None and done.finished_at is None
 
 
 def test_모르는_종류는_걸_때_거절(db: Session, member: Signed) -> None:
