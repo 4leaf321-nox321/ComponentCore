@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -113,7 +114,9 @@ def test_봉투는_받은_subject_에_작업_id_를_더하고_합부는_판정�
     assert [one["ref"] for one in out["inputs"]] == [f"{work}@1", f"{slug}@1"]
     assert out["notes"][0] == autopipe.NO_VERDICT
     assert out["notes"][1].startswith("공유 폴더: ") and run_ref[:8] in out["notes"][1]
-    assert len(out["notes"]) == 2 and out["finished_at"]
+    assert len(out["notes"]) == 2
+    # 계약 §0.3 — 시각은 ISO 8601 UTC.
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", out["finished_at"])
     assert "folder" not in {one["kind"] for one in out["artifacts"]}
 
 

@@ -3285,7 +3285,12 @@ def run_job(
                 "ontology": ontology,
                 # 어느 작업에서 · 언제(ADR 0016 의 10).
                 "work_id": str(study.work_id) if study.work_id else None,
-                "created_at": study.created_at.isoformat() if study.created_at else None,
+                # 자동 파이프라인 계약과 같은 꼴 — ISO 8601 UTC(`…Z`).
+                "created_at": (
+                    study.created_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if study.created_at
+                    else None
+                ),
                 # **어디서 왔나** — 자동 실행이면 `auto`(subject · profile · 판). 뜻은 모르고
                 # 나르기만 한다. 위의 칸을 덮지 않는다.
                 **{

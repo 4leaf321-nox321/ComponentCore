@@ -577,6 +577,12 @@ NAME_MAX = 120
 WHY_SHOWN = 5
 
 
+def utc_stamp(moment: datetime) -> str:
+    """계약의 시각 — ISO 8601 UTC(`2026-11-27T01:02:03Z`, 계약 §0.3). DB 값은 세션
+    시간대(+09:00)로 돌아오므로 UTC 로 옮겨 적는다. SimEngBay 와 같은 꼴이다."""
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _reason(word: str, **extra: Any) -> dict[str, Any]:
     """오류 봉투의 `details` — MCP 가 `reason` 을 계약의 `error` 낱말로 옮긴다(ADR 0016 의
     9)."""
@@ -756,7 +762,7 @@ def status(db: Session, run_ref: str) -> AutoStatusOut:
         state=state,
         progress=round((ok + failed) / study.point_count, 4) if study.point_count else None,
         detail=detail,
-        updated_at=stamp.isoformat() if stamp else None,
+        updated_at=utc_stamp(stamp) if stamp else None,
     )
 
 
@@ -905,5 +911,5 @@ def result(db: Session, run_ref: str) -> AutoResultOut:
         artifacts=[ArtifactRefOut(kind="compcore_study", location=str(study.id))],
         inputs=[InputOut(**one) for one in run.inputs or []],
         notes=notes,
-        finished_at=finished.isoformat() if finished else "",
+        finished_at=utc_stamp(finished) if finished else "",
     )

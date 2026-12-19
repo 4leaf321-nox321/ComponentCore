@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -31,6 +32,9 @@ from tests.api.test_autopipe_check import (  # noqa: F401 — 픽스처를 이 �
     service_token,
     share,
 )
+
+#: 계약 §0.3 — 시각은 ISO 8601 UTC.
+UTC_STAMP = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
 
 
 @pytest.fixture(autouse=True)
@@ -101,14 +105,16 @@ def test_생성이_끝나면_저절로_내보내고_study_json_에_출처를_싣
     assert run.export_tries == 1 and run.export_error == ""
 
     after = _status(client, service_token, run_ref)
-    assert after["state"] == "done" and after["detail"] is None and after["updated_at"]
+    assert after["state"] == "done" and after["detail"] is None
+    assert re.fullmatch(UTC_STAMP, after["updated_at"])
 
     study = db.get(DoeStudy, uuid.UUID(run_ref))
     assert study is not None and study.export_dir
     folder = Path(study.export_dir)
     assert folder.parent == share
     written = json.loads((folder / "study.json").read_text(encoding="utf-8"))
-    assert written["work_id"] == str(study.work_id) and written["created_at"]
+    assert written["work_id"] == str(study.work_id)
+    assert re.fullmatch(UTC_STAMP, written["created_at"])
     assert written["auto"]["subject"]["project"] == project
     assert written["auto"]["profile_version"] == 1
 
