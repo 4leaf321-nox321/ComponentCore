@@ -14,11 +14,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import re
 import shutil
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -30,6 +32,7 @@ from sqlalchemy.orm import Session
 from app import version as app_version
 from app.config import get_settings
 from tests.api.conftest import Signed
+from tests.api.test_autopipe_check import service_token  # noqa: F401 — 픽스처
 
 MATNEXUS = Path(__file__).parents[1] / "fixtures" / "matnexus"
 
@@ -252,13 +255,13 @@ CONDITION_SWEEP: dict[str, Any] = {
 COMMITTED = Path(__file__).parents[3] / "fixtures" / "simengbay"
 
 
-def _same_places(folder: Path) -> None:
+def _same_places(folder: Path, name: str | None = None) -> None:
     """**저장소의 픽스처와 같은 면을 집나** — 점 파일의 영역 지문 · 바디 · 못 푼 이름. 이
     시험은 내용만 보고 저장소의 것과 견주지 않아, 선택 규칙의 거리를 바꾼 것이 「위판 윗면」
     을 고리 면으로 바꾼 채 v0.31.0 으로 나갔다(2026-11-25 발견). 폴더 전체를 견주지는 않는다 —
     스터디 id · 생성일 · STEP 머리글은 돌릴 때마다 다르다. 일부러 바꾸면 픽스처를 다시 뽑아
     함께 올린다."""
-    kept = COMMITTED / folder.name.rsplit("-", 1)[0]
+    kept = COMMITTED / (name or folder.name.rsplit("-", 1)[0])
     if not kept.is_dir() or os.environ.get("COMPCORE_FIXTURE_OUT"):
         return
     for now in sorted((folder / "points").glob("p*.json")):
@@ -3062,3 +3065,131 @@ def test_반쪽_구멍_픽스처_축_위의_점과_넓이_무게중심(
     assert frame["origin"] == pytest.approx([20.0, 0.0, 5.0], abs=1e-3)
     assert abs(frame["z"][2]) == pytest.approx(1.0)
     _copy_fixture(folder)
+
+
+#: ⑨ **자동 파이프라인**(ADR 0016) — 「조건_두바디_두재료」 의 도면 · 조건을 과제
+#: `FAKE-TASK-001` 에 태그로 이은 작업으로, 엔진이 부르는 차례(`auto_profiles` → `auto_check` →
+#: `auto_submit` → 저절로 내보내기 → `auto_status` → `auto_result`)를 끝까지 돈다. 폴더는 실제
+#: 내보내기가 쓴 그대로이고(`study.json` 의 `auto`), 그때의 답(백엔드 JSON = MCP 성공 답)을 옆
+#: 폴더에 둔다. SimEngBay 는 봉투의 `compcore_study` 위치(스터디 id)로 이 폴더를 찾는다.
+AUTO_PROFILE = "two-body-thickness"
+AUTO_SUBJECT = {"project": "FAKE-TASK-001", "revision": "dv1"}
+
+
+def test_자동_파이프라인_픽스처_엔진의_차례를_끝까지(
+    client: TestClient,
+    db: Session,
+    admin: Signed,
+    member: Signed,
+    export_root: Path,
+    service_token: dict[str, str],  # noqa: F811
+) -> None:
+    from app.modules.autopipe import services as autopipe
+    from app.modules.objects.models import ObjectInstance, ObjectLink
+    from app.modules.ontology.models import ObjectType
+
+    def ok(response: Any) -> Any:
+        assert response.status_code in (200, 201), response.text
+        return response.json()
+
+    export_root.mkdir(parents=True, exist_ok=True)
+    (export_root / ".compcore-share").write_text("", encoding="utf-8")
+    body = {"factors": TWO_BODIES["factors"], "method": "factorial", "seed": 1}
+    ok(
+        client.post(
+            "/api/auto/admin/profiles",
+            headers=admin.headers,
+            json={"slug": AUTO_PROFILE, "title": "두바디 판 두께 훑기", "body": body},
+        )
+    )
+    ok(
+        client.post(
+            f"/api/auto/admin/profiles/{AUTO_PROFILE}/enabled",
+            headers=admin.headers,
+            json={"enabled": True},
+        )
+    )
+    # PLM 사본의 과제 하나와, 거기에 태그로 이은 작업 하나.
+    kind = ObjectType(slug="plm_task", label="과제", key_policy="required")
+    db.add(kind)
+    db.flush()
+    task = ObjectInstance(
+        type_id=kind.id, key=AUTO_SUBJECT["project"], label="가짜 과제(시험)"
+    )
+    db.add(task)
+    db.commit()
+    work = ok(
+        client.post(
+            "/api/works",
+            json={"name": "두바디 본딩 조립", "kind": "part", "recipe": TWO_BODIES["recipe"]},
+            headers=member.headers,
+        )
+    )
+    ok(
+        client.put(
+            f"/api/works/{work['id']}/versions/1/conditions",
+            json={"conditions": TWO_BODIES["conditions"]},
+            headers=member.headers,
+        )
+    )
+    db.add(
+        ObjectLink(
+            src_type="cc_work",
+            src_id=uuid.UUID(work["id"]),
+            dst_type="plm_task",
+            dst_id=task.id,
+            relation="cc_tagged",
+        )
+    )
+    db.commit()
+
+    catalog = ok(client.get("/api/auto/profiles", headers=service_token))
+    catalog["profiles"] = [one for one in catalog["profiles"] if one["id"] == AUTO_PROFILE]
+    ask = {"subject": AUTO_SUBJECT, "profile": AUTO_PROFILE}
+    checked = ok(client.post("/api/auto/check", json=ask, headers=service_token))
+    assert checked["ready"] is True, checked["missing"]
+    key = hashlib.sha256(b"compcore-fixture-auto").hexdigest()
+    submitted = ok(
+        client.post("/api/auto/submit", json={**ask, "idem_key": key}, headers=service_token)
+    )
+    assert submitted["created"] is True
+    run_ref = submitted["run_ref"]
+    assert autopipe.export_waiting(db) == {"exported": 1}
+    status = ok(client.get(f"/api/auto/runs/{run_ref}/status", headers=service_token))
+    result = ok(client.get(f"/api/auto/runs/{run_ref}/result", headers=service_token))
+    assert status["state"] == "done" and status["progress"] == 1.0
+
+    folder = next(one for one in export_root.iterdir() if one.is_dir())
+    _same_places(folder, "자동_형상DOE")
+    written = json.loads((folder / "study.json").read_text(encoding="utf-8"))
+    assert written["id"] == run_ref
+    assert written["auto"] == {
+        "subject": {**AUTO_SUBJECT, "refs": {}},
+        "profile": AUTO_PROFILE,
+        "profile_version": 1,
+    }
+    assert written["work_id"] == work["id"] and written["created_at"]
+    assert [len(point["bodies"]) for point in _points(folder)] == [2, 2]
+    # 봉투의 스터디 id 가 폴더의 `study.json` id 다 — SimEngBay 가 그것으로 폴더를 찾는다.
+    assert result["artifacts"] == [{"kind": "compcore_study", "location": run_ref}]
+    assert result["subject"]["refs"] == {"compcore": work["id"]}
+    assert result["inputs"] == checked["inputs"]
+
+    out = os.environ.get("COMPCORE_FIXTURE_OUT")
+    if out:
+        target = Path(out) / "자동_형상DOE"
+        shutil.rmtree(target, ignore_errors=True)
+        shutil.copytree(folder, target)
+        answers = Path(out) / "자동_형상DOE_답"
+        shutil.rmtree(answers, ignore_errors=True)
+        answers.mkdir()
+        for name, value in (
+            ("auto_profiles", catalog),
+            ("auto_check", checked),
+            ("auto_submit", submitted),
+            ("auto_status", status),
+            ("auto_result", result),
+        ):
+            (answers / f"{name}.json").write_text(
+                json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )

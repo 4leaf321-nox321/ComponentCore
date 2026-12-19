@@ -8,6 +8,7 @@
 - `POST /auto/submit` — `auto_submit`. 같은 조건. 새로 내도 같은 키로 다시 와도 200 이고
   `created` 가 가른다.
 - `GET /auto/runs/{run_ref}/status` — `auto_status`. 같은 조건. 읽기만 한다.
+- `GET /auto/runs/{run_ref}/result` — `auto_result`. 같은 조건. 끝나지 않았으면 409 `not_done`.
 
 서비스 계정 토큰(`auto` 범위)은 이 경로 아래만 읽고 쓴다(`main.register_platform`).
 """
@@ -29,6 +30,7 @@ from app.modules.autopipe.schemas import (
     AutoProfileOut,
     AutoProfilePatch,
     AutoProfileVersionOut,
+    AutoResultOut,
     AutoServiceOut,
     AutoStatusOut,
     AutoSubmitIn,
@@ -84,6 +86,19 @@ def auto_status(
     `done`."""
     services.require_service(user, granted_scopes(request))
     return services.status(db, run_ref)
+
+
+@router.get("/runs/{run_ref}/result", response_model=AutoResultOut)
+def auto_result(
+    run_ref: str,
+    request: Request,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> AutoResultOut:
+    """결과 봉투 — 설계점 수 · 만든 점 · 실패한 점과 스터디 id(`compcore_study`). 합부는
+    판정하지 않는다(`verdict: unknown`)."""
+    services.require_service(user, granted_scopes(request))
+    return services.result(db, run_ref)
 
 
 @router.get("/admin/service", response_model=AutoServiceOut)

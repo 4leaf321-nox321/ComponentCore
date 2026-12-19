@@ -3593,6 +3593,15 @@ async def auto_status(ctx: Context, run_ref: str) -> Any:
     return await _auto(ctx, "GET", f"/api/auto/runs/{_seg(run_ref)}/status")
 
 
+@mcp.tool(annotations=_AUTO_READ)
+async def auto_result(ctx: Context, run_ref: str) -> Any:
+    """**자동 파이프라인 엔진 전용.** 끝난(`done`) 실행의 결과 봉투 — 설계점 수 · 만든 점 ·
+    실패한 점(`metrics`), 스터디 id(`artifacts` 의 `compcore_study`), 입력(`inputs`), 메모
+    (공유 폴더 이름 · 실패한 점의 까닭). 합부는 판정하지 않는다(`verdict: unknown`). 끝나지
+    않았으면 `not_done` 과 지금 `state`."""
+    return await _auto(ctx, "GET", f"/api/auto/runs/{_seg(run_ref)}/result")
+
+
 # **기준정보 도구를 붙인다 — `mcp.run()` 보다 앞이어야 한다**(그 뒤의 등록은 운영에서 안
 # 붙는다, SP 가 겪은 것). 시험이 이 순서를 지킨다(`tests/test_ontology.py`).
 ontology.register(mcp)

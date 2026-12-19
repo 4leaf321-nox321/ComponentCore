@@ -16,6 +16,7 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
@@ -28,13 +29,16 @@ from app.core import doe as engine
 from app.modules.accounts.models import User
 from app.modules.autopipe.models import AutoProfile, AutoProfileVersion, AutoRun
 from app.modules.autopipe.schemas import (
+    ArtifactRefOut,
     AutoCatalogOut,
     AutoCheckIn,
     AutoCheckOut,
+    AutoMetricOut,
     AutoProfileBody,
     AutoProfileEntryOut,
     AutoProfileOut,
     AutoProfileVersionOut,
+    AutoResultOut,
     AutoServiceOut,
     AutoStatusOut,
     AutoSubmitIn,
@@ -839,3 +843,67 @@ def _advance(db: Session, run: AutoRun, now: datetime) -> str:
         return "waiting"
     run.exported_at = study.exported_at
     return _finish(db, run, "exported")
+
+
+# --- auto_result(ADR 0016 의 8) --------------------------------------------------------
+
+#: 형상 생성 단계는 공학 합부를 판정하지 않는다 — 봉투의 첫 메모.
+NO_VERDICT = "형상 생성 단계라 공학 합부를 판정하지 않는다"
+
+#: 실패한 점의 까닭 한 줄의 길이.
+WHY_MAX = 300
+
+
+def result(db: Session, run_ref: str) -> AutoResultOut:
+    """`auto_result` — 공유 폴더에 놓인 실행의 봉투. 끝나지 않았으면 `not_done`(지금 `state`).
+
+    `folder` 항목은 두지 않는다 — 해석 서버가 여는 경로를 CompCore 는 모른다. 폴더 이름은
+    메모에 참고로 적는다. `compcore_study` 의 `location` = 스터디 id 는 SimEngBay 와의
+    약속이다(그쪽이 공유 폴더에서 `study.json` 의 id 로 찾는다)."""
+    study, run = run_by_ref(db, run_ref)
+    state = run_state(db, study, run)
+    if state != "done":
+        raise AppError(
+            code("AUTO", 10),
+            f"아직 끝나지 않은 실행입니다(state: {state}).",
+            status=409,
+            details=_reason("not_done", state=state),
+        )
+    ok, failed = _point_counts(db, study)
+    subject = dict(run.subject or {})
+    refs = dict(subject.get("refs") or {})
+    if run.work_id is not None:
+        refs["compcore"] = str(run.work_id)
+    subject["refs"] = refs
+    notes = [NO_VERDICT]
+    if study.export_dir:
+        notes.append(f"공유 폴더: {Path(study.export_dir).name}")
+    misses = db.execute(
+        select(DoePoint.number, DoePoint.error)
+        .where(DoePoint.study_id == study.id, DoePoint.status == "failed")
+        .order_by(DoePoint.number)
+        .limit(WHY_SHOWN)
+    ).all()
+    for number, error in misses:
+        notes.append(f"p{number:04d} 실패: {(error or '까닭을 남기지 않았습니다.')[:WHY_MAX]}")
+    if failed > len(misses):
+        notes.append(f"그 밖에 실패한 점 {failed - len(misses)}개")
+    finished = run.exported_at or study.exported_at or run.updated_at
+    return AutoResultOut(
+        run_ref=str(study.id),
+        subject=subject,
+        profile=run.profile_slug,
+        app_version=app_version.current() or "unknown",
+        verdict="unknown",
+        metrics=[
+            AutoMetricOut(
+                name="points_total", label="설계점", unit="개", value=study.point_count
+            ),
+            AutoMetricOut(name="points_done", label="만든 점", unit="개", value=ok),
+            AutoMetricOut(name="points_failed", label="실패한 점", unit="개", value=failed),
+        ],
+        artifacts=[ArtifactRefOut(kind="compcore_study", location=str(study.id))],
+        inputs=[InputOut(**one) for one in run.inputs or []],
+        notes=notes,
+        finished_at=finished.isoformat() if finished else "",
+    )

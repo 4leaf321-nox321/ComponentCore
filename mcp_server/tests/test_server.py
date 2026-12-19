@@ -888,6 +888,30 @@ def test_auto_status_는_run_ref_를_마디_하나로_넣는다(monkeypatch: pyt
     assert got.isError is True and _auto_body(got)["error"] == "bad_request"
 
 
+def test_auto_result_는_결과_경로를_부르고_not_done_은_state_를_싣는다(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _gateway_serve(monkeypatch, lambda _r: httpx.Response(200, json={"run_ref": "abc"}))
+    got = _through_fastmcp("auto_result", {"run_ref": "abc"}, "Bearer svc")
+    assert got.isError is False and seen[0].url.path == "/api/auto/runs/abc/result"
+    _gateway_serve(
+        monkeypatch,
+        lambda _r: httpx.Response(
+            409,
+            json={
+                "error": {
+                    "code": "CCR-AUTO-0010",
+                    "message": "아직 끝나지 않은 실행입니다(state: running).",
+                    "details": {"reason": "not_done", "state": "running"},
+                }
+            },
+        ),
+    )
+    got = _through_fastmcp("auto_result", {"run_ref": "abc"}, "Bearer svc")
+    assert got.isError is True
+    assert _auto_body(got)["error"] == "not_done" and _auto_body(got)["state"] == "running"
+
+
 def _auto_body_of(request: httpx.Request) -> Any:
     import json
 
@@ -897,7 +921,13 @@ def _auto_body_of(request: httpx.Request) -> Any:
 def test_auto_도구의_읽기_표시는_제출만_빼고_단다() -> None:
     tools = {one.name: one for one in asyncio.run(server.mcp.list_tools())}
     autos = {name for name in tools if name.startswith("auto_")}
-    assert {"auto_profiles", "auto_check", "auto_submit", "auto_status"} <= autos
+    assert autos == {
+        "auto_profiles",
+        "auto_check",
+        "auto_submit",
+        "auto_status",
+        "auto_result",
+    }
     submit = tools["auto_submit"].annotations
     assert submit is not None and submit.destructiveHint is False
     for name in autos:

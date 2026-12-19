@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
@@ -30,6 +31,18 @@ from tests.api.test_autopipe_check import (  # noqa: F401 — 픽스처를 이 �
     service_token,
     share,
 )
+
+
+@pytest.fixture(autouse=True)
+def no_leftover_runs(db: Session) -> None:
+    """앞 시험이 남긴 「내보내기 대기」 는 끝난 것으로 둔다 — 한 파일 안의 시험은 표를 함께
+    쓴다. 그러지 않으면 바퀴(`export_waiting`)가 남의 실행까지 센다."""
+    db.execute(
+        update(AutoRun)
+        .where(AutoRun.export_state == "waiting")
+        .values(export_state="cancelled")
+    )
+    db.commit()
 
 
 def _key() -> str:

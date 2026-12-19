@@ -8770,6 +8770,49 @@
         }
       }
     },
+    "/api/auto/runs/{run_ref}/result": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Result",
+        "description": "결과 봉투 — 설계점 수 · 만든 점 · 실패한 점과 스터디 id(`compcore_study`). 합부는\n판정하지 않는다(`verdict: unknown`).",
+        "operationId": "auto_result_api_auto_runs__run_ref__result_get",
+        "parameters": [
+          {
+            "name": "run_ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoResultOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auto/admin/service": {
       "get": {
         "tags": [
@@ -26940,6 +26983,24 @@
         ],
         "title": "ArtifactOut"
       },
+      "ArtifactRefOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "location": {
+            "type": "string",
+            "title": "Location"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "location"
+        ],
+        "title": "ArtifactRefOut"
+      },
       "AssembleOut": {
         "properties": {
           "work": {
@@ -27854,6 +27915,41 @@
         ],
         "title": "AutoCheckOut"
       },
+      "AutoMetricOut": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "unit",
+          "value"
+        ],
+        "title": "AutoMetricOut"
+      },
       "AutoProfileBody": {
         "properties": {
           "factors": {
@@ -28121,6 +28217,84 @@
           "created_at"
         ],
         "title": "AutoProfileVersionOut"
+      },
+      "AutoResultOut": {
+        "properties": {
+          "run_ref": {
+            "type": "string",
+            "title": "Run Ref"
+          },
+          "subject": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Subject"
+          },
+          "profile": {
+            "type": "string",
+            "title": "Profile"
+          },
+          "app_version": {
+            "type": "string",
+            "title": "App Version"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail",
+              "marginal",
+              "unknown"
+            ],
+            "title": "Verdict"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/AutoMetricOut"
+            },
+            "type": "array",
+            "title": "Metrics"
+          },
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactRefOut"
+            },
+            "type": "array",
+            "title": "Artifacts"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/InputOut"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "finished_at": {
+            "type": "string",
+            "title": "Finished At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_ref",
+          "subject",
+          "profile",
+          "app_version",
+          "verdict",
+          "metrics",
+          "artifacts",
+          "inputs",
+          "notes",
+          "finished_at"
+        ],
+        "title": "AutoResultOut",
+        "description": "결과 봉투(ADR 0016 의 8) — 설계점 표는 싣지 않는다(봉투 100만 자 상한)."
       },
       "AutoServiceOut": {
         "properties": {

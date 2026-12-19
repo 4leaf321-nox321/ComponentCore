@@ -158,3 +158,32 @@ class AutoStatusOut(BaseModel):
     """사람이 읽을 한 줄 — `failed` · `cancelled` 면 까닭, 내보내기를 다시 시도하는 중이면 그
     까닭."""
     updated_at: str | None = None
+
+
+class AutoMetricOut(BaseModel):
+    name: str
+    label: str
+    unit: str
+    """늘 채운다 — 개수는 「개」(계약 3.3)."""
+    value: int | float
+
+
+class ArtifactRefOut(BaseModel):
+    kind: str
+    location: str
+
+
+class AutoResultOut(BaseModel):
+    """결과 봉투(ADR 0016 의 8) — 설계점 표는 싣지 않는다(봉투 100만 자 상한)."""
+
+    run_ref: str
+    subject: dict[str, Any]
+    """첫 `auto_submit` 이 받은 그대로에 `refs.compcore`(작업 id)를 더한 것."""
+    profile: str
+    app_version: str
+    verdict: Literal["pass", "fail", "marginal", "unknown"]
+    metrics: list[AutoMetricOut]
+    artifacts: list[ArtifactRefOut]
+    inputs: list[InputOut]
+    notes: list[str]
+    finished_at: str
