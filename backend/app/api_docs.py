@@ -48,6 +48,15 @@ TAGS: list[dict[str, Any]] = [
         ),
     },
     {
+        "name": "autopipe",
+        "description": (
+            "**자동 파이프라인** — 포털의 엔진이 형상 DOE 단계로 부르는 자리(ADR 0016). "
+            "`auto_profiles` 는 로그인한 누구나 읽고, 확인 · 제출 · 상태 · 결과는 서비스 계정"
+            "(`AUTO_SERVICE_EMAIL`, `auto` 범위)만 부른다. profile 관리(`/auto/admin/…`)는 "
+            "시스템 관리자가 화면에 직접 로그인해서 한다 — 고치면 새 판이 생긴다."
+        ),
+    },
+    {
         "name": "works",
         "description": (
             "**내 작업** — 비공개로 그리는 자리. 버전마다 레시피와 해석 조건이 붙고, "

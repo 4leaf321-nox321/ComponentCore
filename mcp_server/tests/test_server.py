@@ -727,3 +727,92 @@ def test_위험_도구는_실제_도구이고_이름이_그런_것은_빠짐없�
         if any(word in one for word in _DESTRUCTIVE_WORDS) and one not in _NOT_DESTRUCTIVE
     }
     assert named <= server.DESTRUCTIVE_TOOLS, named - server.DESTRUCTIVE_TOOLS
+
+
+# --- 자동 파이프라인(ADR 0016) -------------------------------------------------------------
+
+
+def _auto_body(result: Any) -> Any:
+    import json
+
+    return json.loads(_text(result))
+
+
+def test_auto_도구는_계약의_꼴로_답하고_401_만_게이트웨이가_다시_받는_꼴이다(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """성공은 백엔드의 JSON 그대로(`isError: false`, `error` 칸 없음), 실패는 `isError:
+    true` 와 `{"error", "detail"}` 하나. 낱말은 백엔드의 `details.reason` 이 먼저고, 없으면
+    상태로 고른다 — 5xx 는 `infra`. 401 은 다른 도구처럼 예외 글이다(위임 토큰을 새로 받는
+    신호)."""
+    catalog = {"app_version": "0.38.2", "service_identity": False, "profiles": []}
+    seen = _gateway_serve(monkeypatch, lambda _r: httpx.Response(200, json=catalog))
+    got = _through_fastmcp("auto_profiles", {}, "Bearer svc")
+    assert got.isError is False and _auto_body(got) == catalog
+    assert seen[0].url.path == "/api/auto/profiles"
+
+    def refusal(status: int, details: dict[str, Any] | None = None) -> Any:
+        _gateway_serve(
+            monkeypatch,
+            lambda _r: httpx.Response(
+                status,
+                json={
+                    "error": {
+                        "code": "CCR-AUTO-0001",
+                        "message": "안 됩니다",
+                        "details": details or {},
+                    }
+                },
+            ),
+        )
+        return _through_fastmcp("auto_profiles", {}, "Bearer svc")
+
+    for status, word in (
+        (400, "bad_request"),
+        (403, "permission"),
+        (404, "not_found"),
+        (422, "bad_request"),
+        (500, "infra"),
+        (503, "infra"),
+    ):
+        got = refusal(status)
+        assert got.isError is True, status
+        assert _auto_body(got) == {"error": word, "detail": "[CCR-AUTO-0001] 안 됩니다"}, (
+            status
+        )
+
+    missing = [{"kind": "input", "name": "work", "why": "없다"}]
+    got = refusal(409, {"reason": "not_ready", "missing": missing})
+    assert _auto_body(got)["error"] == "not_ready" and _auto_body(got)["missing"] == missing
+    got = refusal(409, {"reason": "not_done", "state": "running"})
+    assert _auto_body(got) == {
+        "error": "not_done",
+        "detail": "[CCR-AUTO-0001] 안 됩니다",
+        "state": "running",
+    }
+
+    _gateway_serve(
+        monkeypatch,
+        lambda _r: httpx.Response(
+            401, json={"error": {"code": "CCR-AUTH-0101", "message": "x"}}
+        ),
+    )
+    got = _through_fastmcp("auto_profiles", {}, "Bearer old")
+    assert got.isError is True and GATEWAY_TOKEN_REJECTED.match(_text(got)), _text(got)
+
+    def boom(_r: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    _gateway_serve(monkeypatch, boom)
+    got = _through_fastmcp("auto_profiles", {}, "Bearer svc")
+    assert got.isError is True and _auto_body(got)["error"] == "infra"
+
+
+def test_auto_도구의_읽기_표시는_제출만_빼고_단다() -> None:
+    tools = {one.name: one for one in asyncio.run(server.mcp.list_tools())}
+    autos = {name for name in tools if name.startswith("auto_")}
+    assert "auto_profiles" in autos
+    for name in autos:
+        hint = tools[name].annotations.readOnlyHint if tools[name].annotations else None
+        assert hint is (None if name == "auto_submit" else True), name
+    assert not autos & server.DESTRUCTIVE_TOOLS

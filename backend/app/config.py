@@ -203,6 +203,13 @@ class Settings(BaseSettings):
     받는 종류가 바뀌었을 때만 시스템 관리자에게 알린다 — 판 번호만 바뀐 것은 조용히 둔다.
     주소 · 토큰이 비면 돌지 않는다(`modules/server/capabilities_store.auto_refresh`)."""
 
+    auto_service_email: str = ""
+    """포털 자동 파이프라인의 **서비스 계정** 이메일(ADR 0016). 비우면 자동 파이프라인이
+    꺼져 있다(`auto_profiles` 가 `service_identity: false` 를 준다).
+
+    그 이메일로 포털 위임이 오면 토큰 범위는 `auto` · `portal` 뿐이다 — `/api/auto/` 밖으로는
+    못 나간다. 계정 줄은 운영자가 먼저 만든다. 시스템 관리자로 두지 않는다."""
+
     simengbay_token: str = ""
     """SimEngBay 의 개인 토큰(`<설치 이름>_pat_…`, 범위 `read`). 서버가 대신 부르는 자격이다.
 

@@ -34,6 +34,7 @@ const ProfilePage = lazy(() => import('@/modules/auth/ProfilePage'))
 const AccountsAdminPage = lazy(() => import('@/modules/accounts/AccountsAdminPage'))
 const AllWorksPage = lazy(() => import('@/modules/works/AllWorksPage'))
 const ServerPage = lazy(() => import('@/modules/server/ServerPage'))
+const AutopipePage = lazy(() => import('@/modules/autopipe/AutopipePage'))
 const NoticesPage = lazy(() => import('@/modules/notices/NoticesPage'))
 const NoticeDetailPage = lazy(() => import('@/modules/notices/NoticeDetailPage'))
 const VocPage = lazy(() => import('@/modules/voc/VocPage'))
@@ -139,6 +140,7 @@ const shellRoutes: RouteObject[] = [
     ],
   },
   { path: 'admin/server', element: <ServerPage /> },
+  { path: 'admin/autopipe', element: <AutopipePage /> },
   { path: 'admin/charts', element: <ChartGalleryPage /> },
   { path: 'admin/webhooks', element: <WebhooksPage /> },
   { path: 'admin/datasources', element: <DataSourcesPage /> },

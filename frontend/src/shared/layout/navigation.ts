@@ -39,6 +39,7 @@ import {
   Users,
   Waypoints,
   Webhook,
+  Workflow,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
@@ -203,6 +204,8 @@ export const NAV_GROUPS: NavGroup[] = [
       // **도메인을 정의하는 자리.** 타입을 만들면 위 묶음과 화면이 여기서 생긴다.
       { label: '온톨로지', icon: Boxes, to: '/admin/ontology', audience: 'system_admin' },
       { label: '서버', icon: Server, to: '/admin/server', audience: 'system_admin' },
+      // 포털 엔진이 부를 형상 DOE profile — 켠 것만 엔진에 보인다(ADR 0016).
+      { label: '자동 파이프라인', icon: Workflow, to: '/admin/autopipe', audience: 'system_admin' },
       { label: '차트 보기', icon: ChartColumn, to: '/admin/charts', audience: 'system_admin' },
       // 바뀐 것을 바깥에 알리는 자리 — 감사 기록에 남는 변경이 곧 이벤트다.
       { label: '웹훅', icon: Webhook, to: '/admin/webhooks', audience: 'system_admin' },

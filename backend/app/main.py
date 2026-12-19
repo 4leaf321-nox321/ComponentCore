@@ -26,6 +26,7 @@ from app.modules.audit import routes as audit_routes
 from app.modules.auth import routes as auth_routes
 from app.modules.auth import sso as sso_routes
 from app.modules.auth.cookies import url_prefix
+from app.modules.autopipe import routes as autopipe_routes
 from app.modules.bundles import routes as bundles_routes
 from app.modules.cad import routes as cad_routes
 from app.modules.coreapi import routes as coreapi_routes
@@ -134,6 +135,7 @@ def _api_router(settings: Settings) -> APIRouter:
     router.include_router(cad_routes.router)
     router.include_router(templates_routes.router)
     router.include_router(doe_routes.router)
+    router.include_router(autopipe_routes.router)
     router.include_router(materials_routes.router)
     router.include_router(search_routes.router)
     router.include_router(server_routes.router)
@@ -240,6 +242,10 @@ def register_platform() -> None:
     # CompCore 의 것 — 레시피 검증 · 미리보기는 POST 지만 아무것도 안 바꾼다.
     # 그 아래 한 마디(`check` · `preview` · `drawing` …)만 — 읽기 POST 는 주소 하나씩 연다.
     scopes.register_read_only_post_pattern("/api/cad/recipe/*")
+    # 자동 파이프라인의 서비스 계정(ADR 0016) — `auto` 범위는 이 아래만 읽고 쓴다. 확인
+    # (`/api/auto/check`)은 POST 지만 아무것도 안 바꾼다.
+    scopes.register_read_scope("/api/auto", "auto")
+    scopes.register_write_scope("/api/auto", "auto")
 
 
 def _mount_spa(app: FastAPI, settings: Settings) -> None:

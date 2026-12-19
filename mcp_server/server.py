@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import os
 import re
 import shlex
@@ -48,6 +49,7 @@ import ontology_links  # noqa: F401  (부품 · 지그의 「기준정보」 칸
 from backend_errors import rejected
 from guards import seg as _seg
 from mcp.server.fastmcp import Context, FastMCP, Image
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 API_BASE = os.environ.get("PLATFORM_API_BASE", "http://127.0.0.1:8060").rstrip("/")
 
@@ -3435,6 +3437,109 @@ async def voc_delete(ctx: Context, item_id: str) -> Any:
     """VOC 를 **지운다**(목록 · 상세에서 뺀다) — 낸 사람과 관리자만. **사람이 지우라고 한
     것만.** 잘못 낸 것이 아니면 지우지 말고 `voc_event` 로 반려 · 종료한다(이력이 남는다)."""
     return await _delete(ctx, f"/api/voc/{_seg(item_id)}")
+
+
+# --- 자동 파이프라인 — HWAX 포털의 엔진이 서비스 계정으로 부른다(ADR 0016) ---------------
+
+#: 자동 파이프라인 도구 한 번이 백엔드를 기다리는 최대 초 — 엔진이 끊는 110초보다 짧게.
+#: 오래 걸리는 일(설계점 만들기 · 내보내기)은 백엔드가 작업 큐 · 워커로 돌리고 바로 답한다.
+AUTO_TIMEOUT = 100.0
+
+#: 백엔드가 낱말(`details.reason`)을 싣지 않은 오류의 HTTP 상태 → 계약의 `error` 낱말.
+#: SimEngBay 의 `auto_*` 와 같은 낱말을 쓴다(로그를 읽는 사람이 한 벌만 알면 되게).
+_AUTO_ERROR_WORDS = {
+    400: "bad_request",
+    403: "permission",
+    404: "not_found",
+    422: "bad_request",
+}
+
+#: 읽기만 하는 넷 — 계약은 `auto_submit` 에만 `readOnlyHint` 를 달지 말라고 한다.
+_AUTO_READ = ToolAnnotations(readOnlyHint=True)
+
+
+def _auto_failed(error: str, detail: str, **extra: Any) -> CallToolResult:
+    """계약의 실패 꼴 — `isError: true` 와 `{"error": <낱말>, "detail": <사람 글>}` 하나.
+
+    예외로 올리면 FastMCP 가 글 앞에 `Error executing tool <이름>: ` 를 붙여 JSON 이 깨진다.
+    그래서 결과로 낸다. **`isError: false` 인 답에는 `error` 칸을 싣지 않는다**(엔진은
+    `isError` 로 성공을 가른다)."""
+    payload = {"error": error, "detail": detail, **extra}
+    text = json.dumps(payload, ensure_ascii=False)
+    return CallToolResult(isError=True, content=[TextContent(type="text", text=text)])
+
+
+def _auto_refusal(response: httpx.Response) -> CallToolResult:
+    """백엔드의 오류 봉투 → 계약의 실패 꼴. 낱말은 백엔드가 `details.reason` 에 싣는다
+    (`not_ready` 면 `missing`, `not_done` 이면 `state` 도) — 없으면 HTTP 상태로 고른다."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    error = body.get("error") if isinstance(body, dict) else None
+    error = error if isinstance(error, dict) else {}
+    details = error.get("details")
+    details = details if isinstance(details, dict) else {}
+    word = details.get("reason")
+    if not isinstance(word, str) or not word:
+        status = response.status_code
+        word = "infra" if status >= 500 else _AUTO_ERROR_WORDS.get(status, "bad_request")
+    said = error.get("message") or f"HTTP {response.status_code}"
+    tag = error.get("code")
+    detail = f"[{tag}] {said}" if tag else str(said)
+    extra: dict[str, Any] = {}
+    if word == "not_ready":
+        extra["missing"] = details.get("missing") or []
+    if word == "not_done" and details.get("state"):
+        extra["state"] = details["state"]
+    return _auto_failed(word, detail, **extra)
+
+
+async def _auto(
+    ctx: Context, method: str, path: str, body: dict[str, Any] | None = None
+) -> dict[str, Any] | CallToolResult:
+    """자동 파이프라인 도구의 한 길 — 백엔드를 한 번 부르고 계약의 꼴로 돌려준다.
+
+    - 성공은 백엔드의 JSON 그대로(객체, `error` 칸 없음).
+    - **401 은 다른 도구와 같이 예외로**(`backend_errors.rejected`) — 게이트웨이가 서비스
+      계정의 위임 토큰을 새로 받아 한 번 다시 부르는 신호다. 이것 하나만 계약의 JSON 꼴이
+      아니다.
+    - 백엔드 5xx · 닿지 못함 · 시간 초과는 `infra`.
+    - 그 밖의 실패는 `isError: true` + `{"error", "detail"}`."""
+    try:
+        async with _client(AUTO_TIMEOUT) as client:
+            response = await client.request(
+                method, path, json=body, headers=_forward_headers(ctx)
+            )
+    except guards.UnsafePath as refused:
+        return _auto_failed("bad_request", str(refused))
+    except httpx.TimeoutException:
+        return _auto_failed(
+            "infra", f"CompCore 백엔드가 {AUTO_TIMEOUT:.0f}초 안에 답하지 않았습니다."
+        )
+    except httpx.HTTPError as failed:
+        return _auto_failed(
+            "infra", f"CompCore 백엔드에 닿지 못했습니다({type(failed).__name__})."
+        )
+    if response.status_code == 401:
+        raise rejected(response)
+    if response.status_code >= 400:
+        return _auto_refusal(response)
+    try:
+        got = response.json()
+    except ValueError:
+        return _auto_failed("infra", "CompCore 백엔드가 JSON 이 아닌 답을 주었습니다.")
+    if not isinstance(got, dict) or "error" in got:
+        return _auto_failed("infra", "CompCore 백엔드의 답이 계약의 꼴이 아닙니다.")
+    return got
+
+
+@mcp.tool(annotations=_AUTO_READ)
+async def auto_profiles(ctx: Context) -> Any:
+    """**자동 파이프라인 엔진(HWAX 포털) 전용 — 대화에서 부르지 않는다.** 시스템 관리자가 켠
+    형상 DOE profile(훑을 인자 · 방식 · 표본)의 id 와 판, 앱 판(`app_version`), 서비스 계정을
+    받을 수 있는지(`service_identity`)를 준다."""
+    return await _auto(ctx, "GET", "/api/auto/profiles")
 
 
 # **기준정보 도구를 붙인다 — `mcp.run()` 보다 앞이어야 한다**(그 뒤의 등록은 운영에서 안

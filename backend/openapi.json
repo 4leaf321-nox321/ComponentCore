@@ -8621,6 +8621,305 @@
         }
       }
     },
+    "/api/auto/profiles": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Profiles",
+        "description": "켠 profile · `service_identity` · `app_version`. 읽기만 한다.",
+        "operationId": "auto_profiles_api_auto_profiles_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoCatalogOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auto/admin/service": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Service Status",
+        "operationId": "service_status_api_auto_admin_service_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoServiceOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auto/admin/profiles": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "List Profiles",
+        "operationId": "list_profiles_api_auto_admin_profiles_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AutoProfileOut"
+                  },
+                  "type": "array",
+                  "title": "Response List Profiles Api Auto Admin Profiles Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Create Profile",
+        "description": "새 profile 은 **꺼진 채로** 판 1 이다.",
+        "operationId": "create_profile_api_auto_admin_profiles_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoProfileIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoProfileOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auto/admin/profiles/{slug}": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Get Profile",
+        "operationId": "get_profile_api_auto_admin_profiles__slug__get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoProfileOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Update Profile",
+        "description": "제목은 그 자리에서, 내용은 새 판으로. 이미 낸 실행은 제 판을 가리킨다.",
+        "operationId": "update_profile_api_auto_admin_profiles__slug__patch",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoProfilePatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoProfileOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auto/admin/profiles/{slug}/versions": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Profile Versions",
+        "operationId": "profile_versions_api_auto_admin_profiles__slug__versions_get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AutoProfileVersionOut"
+                  },
+                  "title": "Response Profile Versions Api Auto Admin Profiles  Slug  Versions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auto/admin/profiles/{slug}/enabled": {
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Set Enabled",
+        "operationId": "set_enabled_api_auto_admin_profiles__slug__enabled_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoProfileEnabledIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoProfileOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/materials": {
       "get": {
         "tags": [
@@ -27341,6 +27640,318 @@
           "created_at"
         ],
         "title": "AuditEntryOut"
+      },
+      "AutoCatalogOut": {
+        "properties": {
+          "app_version": {
+            "type": "string",
+            "title": "App Version"
+          },
+          "service_identity": {
+            "type": "boolean",
+            "title": "Service Identity"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/AutoProfileEntryOut"
+            },
+            "type": "array",
+            "title": "Profiles"
+          }
+        },
+        "type": "object",
+        "required": [
+          "app_version",
+          "service_identity",
+          "profiles"
+        ],
+        "title": "AutoCatalogOut"
+      },
+      "AutoProfileBody": {
+        "properties": {
+          "factors": {
+            "items": {
+              "$ref": "#/components/schemas/FactorIn"
+            },
+            "type": "array",
+            "maxItems": 40,
+            "title": "Factors"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "factorial",
+              "lhs",
+              "sobol"
+            ],
+            "title": "Method",
+            "default": "factorial"
+          },
+          "samples": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 1.0,
+            "title": "Samples",
+            "default": 20
+          },
+          "seed": {
+            "type": "integer",
+            "title": "Seed",
+            "default": 1
+          },
+          "constraints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Constraints"
+          },
+          "outputs": {
+            "items": {
+              "type": "string",
+              "const": "midsurface"
+            },
+            "type": "array",
+            "title": "Outputs"
+          }
+        },
+        "type": "object",
+        "title": "AutoProfileBody",
+        "description": "profile 한 판의 내용 — DOE 생성 요청에서 레시피 · 조건을 뺀 것과 같은 칸이다.\n\n표 방식(`table`)은 받지 않는다 — 점마다 값을 적어야 해 profile 하나를 여러 작업에 걸 수\n없다."
+      },
+      "AutoProfileEnabledIn": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "AutoProfileEnabledIn"
+      },
+      "AutoProfileEntryOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "inputs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "sync": {
+            "type": "boolean",
+            "title": "Sync",
+            "default": false
+          },
+          "outputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Outputs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "version"
+        ],
+        "title": "AutoProfileEntryOut",
+        "description": "`auto_profiles` 의 profile 하나 — 엔진이 규칙에 적을 id 와 판."
+      },
+      "AutoProfileIn": {
+        "properties": {
+          "slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "title": "Slug"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "body": {
+            "$ref": "#/components/schemas/AutoProfileBody"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slug",
+          "title",
+          "body"
+        ],
+        "title": "AutoProfileIn"
+      },
+      "AutoProfileOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "current": {
+            "$ref": "#/components/schemas/AutoProfileVersionOut"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "slug",
+          "title",
+          "enabled",
+          "version",
+          "current",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "AutoProfileOut"
+      },
+      "AutoProfilePatch": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoProfileBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "AutoProfilePatch",
+        "description": "제목만 바꾸면 판이 그대로고, 내용(`body`)을 바꾸면 새 판이 생긴다."
+      },
+      "AutoProfileVersionOut": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "body": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Body"
+          },
+          "content_sha256": {
+            "type": "string",
+            "title": "Content Sha256"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "body",
+          "content_sha256",
+          "created_at"
+        ],
+        "title": "AutoProfileVersionOut"
+      },
+      "AutoServiceOut": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "account": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "inactive",
+              "active",
+              "unset"
+            ],
+            "title": "Account"
+          },
+          "service_identity": {
+            "type": "boolean",
+            "title": "Service Identity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "email",
+          "account",
+          "service_identity"
+        ],
+        "title": "AutoServiceOut",
+        "description": "관리 화면의 서비스 계정 상태 — 무엇이 빠져 `service_identity` 가 거짓인지 보인다."
       },
       "BLifeOut": {
         "properties": {
@@ -57118,6 +57729,10 @@
     {
       "name": "doe",
       "description": "**실험계획** — 치수와 해석 조건을 훑어 형상 여러 벌을 만들고, 자기 설명적인 폴더 하나로 해석 플랫폼에 넘긴다.\n\n기계가 지휘할 때 쓰는 한 벌: `POST /doe/run`(만들고 · 기다리고 · 내보낸다) → `GET /doe/{id}/status` → `POST /doe/{id}/release`(다 읽었다). 재시도에는 `idempotency_key` 를 준다.\n\n**해석 결과는 여기로 돌아오지 않는다** — 푸는 쪽이 들고 거기서 본다."
+    },
+    {
+      "name": "autopipe",
+      "description": "**자동 파이프라인** — 포털의 엔진이 형상 DOE 단계로 부르는 자리(ADR 0016). `auto_profiles` 는 로그인한 누구나 읽고, 확인 · 제출 · 상태 · 결과는 서비스 계정(`AUTO_SERVICE_EMAIL`, `auto` 범위)만 부른다. profile 관리(`/auto/admin/…`)는 시스템 관리자가 화면에 직접 로그인해서 한다 — 고치면 새 판이 생긴다."
     },
     {
       "name": "works",

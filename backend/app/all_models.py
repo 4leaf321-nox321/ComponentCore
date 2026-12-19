@@ -10,6 +10,7 @@ from app.database import Base
 from app.modules.accounts.models import User
 from app.modules.audit.models import AccessLog, AuditEntry, RequestTiming
 from app.modules.auth.models import PersonalAccessToken, RefreshToken, SsoUsedJti
+from app.modules.autopipe.models import AutoProfile, AutoProfileVersion
 from app.modules.bundles.models import BundleRun, BundleUndoEntry
 from app.modules.datasources.models import CoreSubscription, DataSource, DataSourceRun
 from app.modules.doe.models import DoePoint, DoeStudy
@@ -67,6 +68,8 @@ __all__ = [
     "Attachment",
     "AttachmentTicket",
     "AuditEntry",
+    "AutoProfile",
+    "AutoProfileVersion",
     "Base",
     "BundleRun",
     "BundleUndoEntry",

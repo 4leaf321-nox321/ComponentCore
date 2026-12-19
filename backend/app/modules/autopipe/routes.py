@@ -1,0 +1,104 @@
+"""자동 파이프라인 라우터 — `/api/auto/`(ADR 0016).
+
+- `GET /auto/profiles` — `auto_profiles`. 로그인한 누구나 읽는다(엔진이 서비스 계정을 받기
+  전에도 「아직 못 받는다」 를 알려야 한다).
+- `/auto/admin/…` — profile 만들기 · 고치기 · 켜기와 서비스 계정 상태. **시스템 관리자만**(D5).
+  포털 위임 토큰은 관리자 표시를 내리므로 CompCore 화면에 직접 로그인해서 한다.
+
+서비스 계정 토큰(`auto` 범위)은 이 경로 아래만 읽고 쓴다(`main.register_platform`).
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.modules.accounts.models import User
+from app.modules.autopipe import services
+from app.modules.autopipe.schemas import (
+    AutoCatalogOut,
+    AutoProfileEnabledIn,
+    AutoProfileIn,
+    AutoProfileOut,
+    AutoProfilePatch,
+    AutoProfileVersionOut,
+    AutoServiceOut,
+)
+from app.shared.auth import current_user, require_system_admin
+
+router = APIRouter(prefix="/auto", tags=["autopipe"])
+
+
+@router.get("/profiles", response_model=AutoCatalogOut)
+def auto_profiles(
+    _user: User = Depends(current_user), db: Session = Depends(get_db)
+) -> AutoCatalogOut:
+    """켠 profile · `service_identity` · `app_version`. 읽기만 한다."""
+    return services.catalog(db)
+
+
+@router.get("/admin/service", response_model=AutoServiceOut)
+def service_status(
+    _admin: User = Depends(require_system_admin), db: Session = Depends(get_db)
+) -> AutoServiceOut:
+    return services.service_status(db)
+
+
+@router.get("/admin/profiles", response_model=list[AutoProfileOut])
+def list_profiles(
+    _admin: User = Depends(require_system_admin), db: Session = Depends(get_db)
+) -> list[AutoProfileOut]:
+    return [services.profile_out(db, one) for one in services.list_profiles(db)]
+
+
+@router.post("/admin/profiles", response_model=AutoProfileOut, status_code=201)
+def create_profile(
+    payload: AutoProfileIn,
+    admin: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> AutoProfileOut:
+    """새 profile 은 **꺼진 채로** 판 1 이다."""
+    profile = services.create_profile(
+        db, slug=payload.slug, title=payload.title, body=payload.body, actor=admin
+    )
+    return services.profile_out(db, profile)
+
+
+@router.get("/admin/profiles/{slug}", response_model=AutoProfileOut)
+def get_profile(
+    slug: str, _admin: User = Depends(require_system_admin), db: Session = Depends(get_db)
+) -> AutoProfileOut:
+    return services.profile_out(db, services.get_profile(db, slug))
+
+
+@router.get("/admin/profiles/{slug}/versions", response_model=list[AutoProfileVersionOut])
+def profile_versions(
+    slug: str, _admin: User = Depends(require_system_admin), db: Session = Depends(get_db)
+) -> list[AutoProfileVersionOut]:
+    return services.versions(db, services.get_profile(db, slug))
+
+
+@router.patch("/admin/profiles/{slug}", response_model=AutoProfileOut)
+def update_profile(
+    slug: str,
+    payload: AutoProfilePatch,
+    admin: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> AutoProfileOut:
+    """제목은 그 자리에서, 내용은 새 판으로. 이미 낸 실행은 제 판을 가리킨다."""
+    profile = services.update_profile(
+        db, services.get_profile(db, slug), title=payload.title, body=payload.body, actor=admin
+    )
+    return services.profile_out(db, profile)
+
+
+@router.post("/admin/profiles/{slug}/enabled", response_model=AutoProfileOut)
+def set_enabled(
+    slug: str,
+    payload: AutoProfileEnabledIn,
+    admin: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> AutoProfileOut:
+    profile = services.set_enabled(db, services.get_profile(db, slug), payload.enabled, admin)
+    return services.profile_out(db, profile)

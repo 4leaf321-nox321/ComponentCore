@@ -70,6 +70,10 @@ DELEGATE_DAYS = 2
 DELEGATE_NAME = "HWAX 포털 게이트웨이"
 #: 위임 토큰의 범위 — `portal` 은 「포털이 대신 들고 온 것」 표시다(관리자 기능을 막는다).
 DELEGATE_SCOPES = ["read", "write", "portal"]
+#: 자동 파이프라인 서비스 계정(`AUTO_SERVICE_EMAIL`)의 위임 토큰 — `/api/auto/` 만 연다
+#: (ADR 0016). 게이트웨이는 서비스 신원으로 부를 때 서비스 계정 명의로 위임을 받는다(포털
+#: 계약 v1.3 §0.2).
+SERVICE_SCOPES = ["auto", "portal"]
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 #: 게이트웨이가 확인한 그 사람 — 이메일 머리보다 먼저 읽는다(`_asked_email`).
 DELEGATE_HEADER = "x-hwax-delegate-email"
@@ -341,6 +345,16 @@ def _asked_email(request: Request) -> str:
     return email
 
 
+def delegate_scopes(email: str) -> list[str]:
+    """위임 토큰의 범위 — **서비스 계정이면 `auto` 만.** 그 계정은 사람이 아니라 엔진이고,
+    `read` · `write` 를 주면 엔진의 토큰 하나로 사내의 모든 작업을 읽고 고친다(규격 3.5 는
+    필요한 범위만 주라고 한다)."""
+    wanted = get_settings().auto_service_email.strip().lower()
+    if wanted and email.strip().lower() == wanted:
+        return list(SERVICE_SCOPES)
+    return list(DELEGATE_SCOPES)
+
+
 def delegate_name(client: str) -> str:
     """위임 토큰의 이름 — 사람의 토큰 목록에 이대로 보인다. client 마다 하나."""
     client = (client or "").strip()[:40]
@@ -374,7 +388,7 @@ def issue_delegate(request: Request, db: Session = Depends(get_db)) -> JSONRespo
             name=label,
             prefix=prefix,
             token_hash=token_hash,
-            scopes=list(DELEGATE_SCOPES),
+            scopes=delegate_scopes(user.email),
             expires_at=datetime.now(UTC) + timedelta(days=DELEGATE_DAYS),
         )
     )
