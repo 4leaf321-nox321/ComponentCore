@@ -90,6 +90,19 @@ export interface AutoCheck {
   inputs: { kind: string; ref: string; sha256: string }[]
 }
 
+/** 저장하기 전에 본 내용 — 저장 때와 같은 검사를 거친 모양 · 해시 · 설계점 수. 저장하지 않는다. */
+export interface AutoProfilePreview {
+  body: AutoProfileBody
+  /** 지금 판의 `content_sha256` 과 같으면 저장해도 판이 오르지 않는다. */
+  content_sha256: string
+  /** 제약을 거르기 전 설계점 수. */
+  points: number
+  max_points: number
+  max_samples: number
+  /** 저장은 되지만 엔진이 걸면 확인에서 막힐 것. */
+  warnings: string[]
+}
+
 export interface AutoProfileWrite {
   slug: string
   title: string
@@ -107,6 +120,8 @@ export const autopipeApi = {
     api.patch<AutoProfile>(`/auto/admin/profiles/${encodeURIComponent(slug)}`, body),
   setEnabled: (slug: string, enabled: boolean) =>
     api.post<AutoProfile>(`/auto/admin/profiles/${encodeURIComponent(slug)}/enabled`, { enabled }),
+  preview: (body: Partial<AutoProfileBody>) =>
+    api.post<AutoProfilePreview>('/auto/admin/profiles/preview', body),
   runs: () => api.get<AutoRunRow[]>('/auto/admin/runs'),
   /** 꺼진 profile 도 본다 — 켜기 전에 맞춰 보는 자리다. 아무것도 바꾸지 않는다. */
   check: (project: string, profile: string) =>

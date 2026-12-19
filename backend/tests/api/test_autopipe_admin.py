@@ -232,3 +232,67 @@ def test_관리_화면의_목록과_확인은_시스템_관리자만(
         )
         assert denied.status_code == 403, denied.text
     assert get_settings().auto_service_email  # 서비스 계정 토큰이 정말 서비스 계정의 것이다
+
+
+def test_미리_보기는_저장_때와_같은_검사로_모양_해시_점_수를_보이고_저장하지_않는다(
+    client: TestClient, admin: Signed
+) -> None:
+    before = _ok(client.get("/api/auto/admin/profiles", headers=admin.headers))
+    got = _ok(
+        client.post("/api/auto/admin/profiles/preview", headers=admin.headers, json=BODY)
+    )
+    assert got["points"] == 2 and got["warnings"] == []
+    assert got["body"]["factors"][0]["name"] == "두께"
+    assert got["max_points"] >= 1 and got["max_samples"] >= 1
+    assert _ok(client.get("/api/auto/admin/profiles", headers=admin.headers)) == before
+
+    slug = f"bracket-{uuid.uuid4().hex[:6]}"
+    made = _ok(
+        client.post(
+            "/api/auto/admin/profiles",
+            headers=admin.headers,
+            json={"slug": slug, "title": "브래킷 두께", "body": BODY},
+        )
+    )
+    # 저장한 판의 해시와 같다 — 화면은 이것으로 「저장해도 판이 그대로」 를 말한다.
+    assert got["content_sha256"] == made["current"]["content_sha256"]
+
+    broken = client.post(
+        "/api/auto/admin/profiles/preview",
+        headers=admin.headers,
+        json={"factors": [{"name": "두께", "value": 1}, {"name": "두께", "value": 2}]},
+    )
+    assert broken.status_code == 400, broken.text
+    assert broken.json()["error"]["code"].endswith("AUTO-0002")
+    assert "두 번" in broken.json()["error"]["message"]
+
+
+def test_미리_보기는_서버_상한을_넘으면_저장은_되지만_막힐_것을_알린다(
+    client: TestClient, admin: Signed
+) -> None:
+    grid = {
+        "factors": [
+            {"name": "두께", "mode": "range", "start": 1, "end": 30, "steps": 30},
+            {"name": "길이", "mode": "range", "start": 50, "end": 100, "steps": 11},
+        ],
+        "method": "factorial",
+    }
+    got = _ok(
+        client.post("/api/auto/admin/profiles/preview", headers=admin.headers, json=grid)
+    )
+    assert got["points"] == 330 > got["max_points"]
+    assert len(got["warnings"]) == 1 and "확인에서 막힙니다" in got["warnings"][0]
+
+    many = _ok(
+        client.post(
+            "/api/auto/admin/profiles/preview",
+            headers=admin.headers,
+            json={**BODY, "method": "lhs", "samples": 100000},
+        )
+    )
+    assert len(many["warnings"]) == 1 and "표본 수 100000개" in many["warnings"][0]
+
+
+def test_미리_보기도_시스템_관리자만(client: TestClient, member: Signed) -> None:
+    denied = client.post("/api/auto/admin/profiles/preview", headers=member.headers, json=BODY)
+    assert denied.status_code == 403, denied.text

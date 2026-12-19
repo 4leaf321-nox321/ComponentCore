@@ -8991,6 +8991,48 @@
         }
       }
     },
+    "/api/auto/admin/profiles/preview": {
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Preview Profile",
+        "description": "저장하기 전에 — 저장 때와 같은 검사, 저장될 모양 · 해시 · 설계점 수. **아무것도 저장하지\n않는다.**",
+        "operationId": "preview_profile_api_auto_admin_profiles_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoProfileBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoProfilePreviewOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auto/admin/profiles/{slug}": {
       "get": {
         "tags": [
@@ -28296,6 +28338,49 @@
         "type": "object",
         "title": "AutoProfilePatch",
         "description": "제목만 바꾸면 판이 그대로고, 내용(`body`)을 바꾸면 새 판이 생긴다."
+      },
+      "AutoProfilePreviewOut": {
+        "properties": {
+          "body": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Body"
+          },
+          "content_sha256": {
+            "type": "string",
+            "title": "Content Sha256"
+          },
+          "points": {
+            "type": "integer",
+            "title": "Points"
+          },
+          "max_points": {
+            "type": "integer",
+            "title": "Max Points"
+          },
+          "max_samples": {
+            "type": "integer",
+            "title": "Max Samples"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "body",
+          "content_sha256",
+          "points",
+          "max_points",
+          "max_samples",
+          "warnings"
+        ],
+        "title": "AutoProfilePreviewOut",
+        "description": "저장하기 전에 본 profile 내용 — 저장 때와 같은 검사를 거친 모양 · 해시 · 설계점 수.\n**아무것도 저장하지 않는다.**"
       },
       "AutoProfileVersionOut": {
         "properties": {

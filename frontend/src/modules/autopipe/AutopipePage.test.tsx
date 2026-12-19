@@ -190,3 +190,46 @@ test('이 과제로 확인 — 꺼진 profile 로 과제를 넣어 엔진이 받
   expect(await within(dialog).findByText(/준비되었습니다 — 엔진이 걸 수 있습니다/)).toBeInTheDocument()
   expect(within(dialog).getByText('w1@1')).toBeInTheDocument()
 })
+
+test('profile 수정 — 미리 보기로 설계점 수 · 지금 판과 같은지 · 막힐 것을 저장 전에 본다', async () => {
+  const previewed: unknown[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input)
+    if (init?.method === 'POST' && url.endsWith('/auto/admin/profiles/preview')) {
+      const body = JSON.parse(String(init.body))
+      previewed.push(body)
+      const same = previewed.length === 1
+      return json({
+        body: { ...PROFILE.current.body, ...body },
+        content_sha256: same ? 'a'.repeat(64) : 'c'.repeat(64),
+        points: same ? 3 : 330,
+        max_points: 200,
+        max_samples: 500,
+        warnings: same ? [] : ['설계점 330개가 서버 상한 200개를 넘습니다 — 엔진이 걸면 확인에서 막힙니다.'],
+      })
+    }
+    if (url.endsWith('/auto/admin/service')) {
+      return json({ email: 'svc@example.local', account: 'active', service_identity: true, share_problem: null })
+    }
+    if (url.endsWith('/auto/admin/profiles')) return json([PROFILE])
+    if (url.endsWith('/auto/admin/runs')) return json([])
+    return json({ error: { code: 'X', message: '없음' } }, 500)
+  })
+  page()
+  await screen.findByText('브래킷 두께 훑기')
+  fireEvent.click(screen.getByRole('button', { name: '수정' }))
+  const dialog = await screen.findByRole('dialog')
+  fireEvent.click(within(dialog).getByRole('button', { name: '미리 보기' }))
+  const note = await within(dialog).findByRole('region', { name: '미리 보기' })
+  expect(within(note).getByText(/설계점 3개 · 서버 상한\s*200개/)).toBeInTheDocument()
+  expect(within(note).getByText(/지금 판과 같습니다/)).toBeInTheDocument()
+  expect(previewed[0]).toEqual(PROFILE.current.body)
+
+  fireEvent.change(within(dialog).getByLabelText('내용'), {
+    target: { value: JSON.stringify({ factors: [{ name: '두께' }, { name: '길이' }], method: 'factorial' }) },
+  })
+  expect(within(dialog).queryByRole('region', { name: '미리 보기' })).toBeNull()
+  fireEvent.click(within(dialog).getByRole('button', { name: '미리 보기' }))
+  expect(await within(dialog).findByText(/설계점 330개가 서버 상한 200개를 넘습니다/)).toBeInTheDocument()
+  expect(within(dialog).queryByText(/지금 판과 같습니다/)).toBeNull()
+})

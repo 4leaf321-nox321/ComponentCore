@@ -27,10 +27,12 @@ from app.modules.autopipe.schemas import (
     AutoCatalogOut,
     AutoCheckIn,
     AutoCheckOut,
+    AutoProfileBody,
     AutoProfileEnabledIn,
     AutoProfileIn,
     AutoProfileOut,
     AutoProfilePatch,
+    AutoProfilePreviewOut,
     AutoProfileVersionOut,
     AutoResultOut,
     AutoRunRowOut,
@@ -150,6 +152,17 @@ def create_profile(
         db, slug=payload.slug, title=payload.title, body=payload.body, actor=admin
     )
     return services.profile_out(db, profile)
+
+
+@router.post("/admin/profiles/preview", response_model=AutoProfilePreviewOut)
+def preview_profile(
+    payload: AutoProfileBody,
+    _admin: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> AutoProfilePreviewOut:
+    """저장하기 전에 — 저장 때와 같은 검사, 저장될 모양 · 해시 · 설계점 수. **아무것도 저장하지
+    않는다.**"""
+    return services.preview_body(db, payload)
 
 
 @router.get("/admin/profiles/{slug}", response_model=AutoProfileOut)

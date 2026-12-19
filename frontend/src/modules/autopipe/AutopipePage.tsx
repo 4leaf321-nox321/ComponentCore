@@ -21,6 +21,7 @@ import type {
   AutoMissingKind,
   AutoProfile,
   AutoProfileBody,
+  AutoProfilePreview,
   AutoProfileVersion,
   AutoRunRow,
   AutoRunState,
@@ -398,16 +399,36 @@ function ProfileDialog({
   const [text, setText] = useState(JSON.stringify(profile?.current.body ?? STARTER, null, 2))
   const [error, setError] = useState<Error | null>(null)
   const [busy, setBusy] = useState(false)
+  const [seen, setSeen] = useState<AutoProfilePreview | null>(null)
+
+  function parsed(): Partial<AutoProfileBody> | null {
+    try {
+      return JSON.parse(text) as Partial<AutoProfileBody>
+    } catch {
+      setError(new Error('내용이 JSON 형식이 아닙니다.'))
+      return null
+    }
+  }
+
+  async function look() {
+    setError(null)
+    setSeen(null)
+    const body = parsed()
+    if (!body) return
+    setBusy(true)
+    try {
+      setSeen(await autopipeApi.preview(body))
+    } catch (caught) {
+      setError(errorOf(caught))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function save() {
     setError(null)
-    let body: Partial<AutoProfileBody>
-    try {
-      body = JSON.parse(text) as Partial<AutoProfileBody>
-    } catch {
-      setError(new Error('내용이 JSON 형식이 아닙니다.'))
-      return
-    }
+    const body = parsed()
+    if (!body) return
     setBusy(true)
     try {
       if (profile) await autopipeApi.update(profile.slug, { title: title.trim(), body })
@@ -456,17 +477,26 @@ function ProfileDialog({
               id="ap-body"
               className="min-h-64 font-mono text-xs"
               value={text}
-              onChange={(event) => setText(event.target.value)}
+              onChange={(event) => {
+                setText(event.target.value)
+                setSeen(null)
+              }}
             />
             <p className="text-muted-foreground text-xs">
               factors · method(factorial · lhs · sobol) · samples · seed · constraints · outputs.
-              인자 이름은 과제 작업의 도면 변수와 맞아야 하며, 엔진이 확인할 때 봅니다.
+              인자 하나는 구간이면 {'{"name", "mode": "range", "start", "end", "steps"}'}, 값 목록이면{' '}
+              {'{"name", "mode": "list", "values": [...]}'} 입니다. 인자 이름은 과제 작업의 도면 변수와
+              맞아야 하며, 엔진이 확인할 때 봅니다.
             </p>
           </div>
+          {seen && <PreviewNote seen={seen} same={profile?.current.content_sha256 === seen.content_sha256} />}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
             취소
+          </Button>
+          <Button variant="outline" onClick={look} disabled={busy}>
+            미리 보기
           </Button>
           <Button onClick={save} disabled={busy || !title.trim() || (!profile && !slug.trim())}>
             저장
@@ -474,5 +504,23 @@ function ProfileDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** 미리 보기의 답 — 설계점 수, 지금 판과 같은지, 엔진이 걸면 막힐 것. */
+function PreviewNote({ seen, same }: { seen: AutoProfilePreview; same: boolean }) {
+  return (
+    <section className="space-y-1 rounded-md border p-3 text-sm" aria-label="미리 보기">
+      <p>
+        설계점 {seen.points}개{seen.body.constraints.length > 0 && ' (제약을 거르기 전)'} · 서버 상한{' '}
+        {seen.max_points}개
+      </p>
+      {same && <p className="text-muted-foreground text-xs">지금 판과 같습니다 — 저장해도 새 판이 생기지 않습니다.</p>}
+      {seen.warnings.map((one) => (
+        <p key={one} className="text-destructive text-xs">
+          {one}
+        </p>
+      ))}
+    </section>
   )
 }

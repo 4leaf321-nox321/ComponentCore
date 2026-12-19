@@ -42,6 +42,23 @@ class AutoProfilePatch(BaseModel):
     body: AutoProfileBody | None = None
 
 
+class AutoProfilePreviewOut(BaseModel):
+    """저장하기 전에 본 profile 내용 — 저장 때와 같은 검사를 거친 모양 · 해시 · 설계점 수.
+    **아무것도 저장하지 않는다.**"""
+
+    body: dict[str, Any]
+    """저장될 모양(제약은 읽어 고친 글, `outputs` 는 정렬)."""
+    content_sha256: str
+    """저장되면 이 판의 해시 — 지금 판과 같으면 저장해도 판이 오르지 않는다."""
+    points: int
+    """제약을 거르기 전 설계점 수(`cost.points` 와 같은 셈)."""
+    max_points: int
+    max_samples: int
+    warnings: list[str]
+    """저장은 되지만 엔진이 걸면 확인에서 막힐 것 — 서버 설정의 상한은 바뀔 수 있어 막지
+    않고 알리기만 한다."""
+
+
 class AutoProfileEnabledIn(BaseModel):
     enabled: bool
 

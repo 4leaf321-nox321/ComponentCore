@@ -38,6 +38,7 @@ from app.modules.autopipe.schemas import (
     AutoProfileBody,
     AutoProfileEntryOut,
     AutoProfileOut,
+    AutoProfilePreviewOut,
     AutoProfileVersionOut,
     AutoResultOut,
     AutoRunRowOut,
@@ -57,6 +58,7 @@ from app.modules.doe.models import DoePoint, DoeStudy
 from app.modules.jobs.models import Job
 from app.modules.objects.models import ObjectInstance, ObjectLink
 from app.modules.ontology.models import ObjectType
+from app.modules.server import settings_store
 from app.modules.tagging.models import TAG_RELATION
 from app.modules.works.models import Work, WorkVersion
 from app.shared import audit
@@ -152,6 +154,41 @@ def normal_body(body: AutoProfileBody) -> dict[str, Any]:
         raise AppError(code("AUTO", 2), f"제약: {failure}") from failure
     out["outputs"] = sorted(set(out["outputs"]))
     return out
+
+
+def preview_body(db: Session, body: AutoProfileBody) -> AutoProfilePreviewOut:
+    """관리 화면의 「미리 보기」 — 저장 때와 **같은 검사**(`normal_body`)를 거쳐 저장될 모양 ·
+    해시 · 설계점 수를 보인다. 저장하지 않는다.
+
+    서버 설정의 상한(설계점 · 표본)은 바뀔 수 있어 저장을 막지 않는다 — 넘으면 「엔진이 걸면
+    확인에서 막힌다」 고 알리기만 한다."""
+    normal = normal_body(body)
+    points = _points_asked(normal)
+    max_points = settings_store.doe_max_points(db)
+    max_samples = settings_store.doe_max_samples(db)
+    warnings: list[str] = []
+    if normal["method"] in ("lhs", "sobol") and normal["samples"] > max_samples:
+        warnings.append(
+            f"표본 수 {normal['samples']}개가 서버 상한 {max_samples}개를 넘습니다 — "
+            "엔진이 걸면 확인에서 막힙니다."
+        )
+    elif points > max_points:
+        warnings.append(
+            f"설계점 {points}개가 서버 상한 {max_points}개를 넘습니다 — "
+            + (
+                "제약으로 그 아래로 줄지 않으면 확인에서 막힙니다."
+                if normal["constraints"]
+                else "엔진이 걸면 확인에서 막힙니다."
+            )
+        )
+    return AutoProfilePreviewOut(
+        body=normal,
+        content_sha256=body_digest(normal),
+        points=points,
+        max_points=max_points,
+        max_samples=max_samples,
+        warnings=warnings,
+    )
 
 
 def _current(db: Session, profile: AutoProfile) -> AutoProfileVersion:
