@@ -5,6 +5,8 @@
 - `/auto/admin/…` — profile 만들기 · 고치기 · 켜기와 서비스 계정 상태. **시스템 관리자만**(D5).
   포털 위임 토큰은 관리자 표시를 내리므로 CompCore 화면에 직접 로그인해서 한다.
 - `POST /auto/check` — `auto_check`. **서비스 계정이 `auto` 범위로**만 부른다. 읽기만 한다.
+- `POST /auto/submit` — `auto_submit`. 같은 조건. 새로 내도 같은 키로 다시 와도 200 이고
+  `created` 가 가른다.
 
 서비스 계정 토큰(`auto` 범위)은 이 경로 아래만 읽고 쓴다(`main.register_platform`).
 """
@@ -27,6 +29,8 @@ from app.modules.autopipe.schemas import (
     AutoProfilePatch,
     AutoProfileVersionOut,
     AutoServiceOut,
+    AutoSubmitIn,
+    AutoSubmitOut,
 )
 from app.shared.auth import current_user, granted_scopes, require_system_admin
 
@@ -52,6 +56,19 @@ def auto_check(
     않는다**(POST 인 것은 본문이 있어서다)."""
     services.require_service(user, granted_scopes(request))
     return services.check(db, payload)
+
+
+@router.post("/submit", response_model=AutoSubmitOut)
+def auto_submit(
+    payload: AutoSubmitIn,
+    request: Request,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> AutoSubmitOut:
+    """스터디를 서비스 계정 명의로 접수한다 — 설계점은 워커가 만들고, 다 되면 저절로
+    내보낸다. 같은 `idem_key` 면 새로 만들지 않고 같은 `run_ref` 를 준다."""
+    services.require_service(user, granted_scopes(request))
+    return services.submit(db, user, payload)
 
 
 @router.get("/admin/service", response_model=AutoServiceOut)

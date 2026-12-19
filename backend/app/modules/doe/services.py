@@ -18,7 +18,7 @@ import shutil
 import time
 import uuid
 from collections import Counter, OrderedDict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from copy import deepcopy
 from dataclasses import dataclass
@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import exists, func, literal, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, object_session
 from sqlalchemy.sql import ColumnElement
 
@@ -962,6 +963,10 @@ def create_study(
     table: list[dict[str, Any]] | None = None,
     measures: list[dict[str, Any]] | None = None,
     outputs: list[str] | None = None,
+    works_for: User | None = None,
+    compare: bool = True,
+    source_meta: dict[str, Any] | None = None,
+    before_commit: Callable[[DoeStudy], None] | None = None,
 ) -> tuple[DoeStudy, bool]:
     """스터디를 만들고 작업을 건다. 레시피와 **해석 조건**을 스냅샷으로 박는다.
 
@@ -983,15 +988,28 @@ def create_study(
     `conditions` 를 **안 주면(None)** `work_id` 작업의 현재 버전 조건을 스냅샷으로 박는다.
     화면도 MCP 도 조건을 따로 실어 보내지 않았고, 그래서 DOE 폴더에 조건이 빠진 채 나가고
     있었다(2026-09-29 에 잡았다). 조건 없이 형상만 훑으려면 빈 한 벌(`{}`)을 준다.
+
+    자동 파이프라인(ADR 0016 의 5)이 쓰는 것:
+
+    - `works_for` — 대상 작업 · 레시피 참조를 **이 사람 기준**으로 본다. 주인은 서비스
+      계정이고 작업은 사람의 것이다. 사람이 자기 작업에서 쓸 수 있던 것을 자동 실행도 쓴다.
+    - `compare=False` — 같은 열쇠가 있으면 내용을 견주지 않고 그것을 준다. 첫 호출과 재시도
+      사이에 작업 버전이 바뀌어도 같은 스터디가 간다.
+    - `source_meta` — 어디서 왔나(`study.json` 이 싣는다).
+    - `before_commit` — 스터디와 **같은 트랜잭션**에 넣을 것(자동 실행 기록).
+
+    같은 열쇠로 처음 두 번이 동시에 오면 유일 색인 충돌을 잡아 먼저 생긴 것을 준다 —
+    `compare` 면 지금처럼 내용을 견주고, 다르면 DOE-18 이다.
     """
     # **대상 작업과 레시피가 가리키는 것은 소유자의 것이어야 한다** — 조건을 함께 주면 작업을
     # 안 열어 봐서, 남의 작업 id 로 그 이름 · 꼬리표를 보고 DOE 를 그 작업에 붙일 수 있었다
     # (2026-10-04 점검).
+    vouched = works_for or owner
     if work_id is not None:
         from app.modules.works import services as works
 
-        works.require_owner(works.get_work(db, work_id), owner)
-    cad.require_references(db, recipe, owner)
+        works.require_owner(works.get_work(db, work_id), vouched)
+    cad.require_references(db, recipe, vouched)
     if conditions is None:
         conditions = _work_conditions(db, work_id, owner) if work_id else {}
     ask = _normalized(
@@ -1009,38 +1027,42 @@ def create_study(
     )
     factors, method, samples, table = ask.factors, ask.method, ask.samples, ask.table
     constraints, checks, outputs = ask.constraints, ask.checks, ask.outputs
-    if idempotency_key:
-        found = db.scalar(
-            select(DoeStudy).where(
-                DoeStudy.owner_id == owner.id,
-                DoeStudy.idempotency_key == idempotency_key,
-            )
+
+    def same_key() -> DoeStudy | None:
+        """이 열쇠로 이미 있는 것 — 견주라면 견준다(다르면 DOE-18)."""
+        found = study_by_key(db, owner, idempotency_key)
+        if found is None or not compare:
+            return found
+        asked = _request_digest(
+            recipe=recipe,
+            factors=factors,
+            method=method,
+            samples=samples,
+            seed=seed,
+            conditions=conditions,
+            work_id=work_id,
+            constraints=constraints,
+            checks=checks,
+            table=table,
+            measures=measures or [],
+            outputs=outputs or [],
         )
-        if found is not None:
-            asked = _request_digest(
-                recipe=recipe,
-                factors=factors,
-                method=method,
-                samples=samples,
-                seed=seed,
-                conditions=conditions,
-                work_id=work_id,
-                constraints=constraints,
-                checks=checks,
-                table=table,
-                measures=measures or [],
-                outputs=outputs or [],
+        if digest_of(found) != asked:
+            raise AppError(
+                code("DOE", 18),
+                f"같은 멱등 키({idempotency_key})로 다른 요청이 접수되었습니다. 이미 "
+                f"‘{found.name}’에서 이 키를 사용하고 있습니다. 키를 변경하거나 설정을 "
+                "일치시키십시오.",
             )
-            if digest_of(found) != asked:
-                raise AppError(
-                    code("DOE", 18),
-                    f"같은 멱등 키({idempotency_key})로 다른 요청이 접수되었습니다. 이미 "
-                    f"‘{found.name}’에서 이 키를 사용하고 있습니다. 키를 변경하거나 설정을 "
-                    "일치시키십시오.",
-                )
+        return found
+
+    if idempotency_key:
+        found = same_key()
+        if found is not None:
             return found, True
+    # 잴 값은 따로 둔다 — 위의 열쇠 비교(`same_key`)는 **받은** 잴 값으로 지문을 짓는다.
     done = _checked(db, ask)
-    measures, rows = done.measures, done.points
+    rows = done.points
     study = DoeStudy(
         name=name.strip(),
         description=description.strip(),
@@ -1053,32 +1075,61 @@ def create_study(
         factors=factors,
         constraints=constraints,
         checks=checks,
-        measures=measures,
+        measures=done.measures,
         outputs=sorted(set(outputs or [])),
         method=method,
         samples=samples,
         seed=seed,
         point_count=len(rows),
+        source_meta=source_meta or {},
     )
-    db.add(study)
-    db.flush()
-    study.local_dir = str(files.study_dir(filestore.root() / "doe", study.name, str(study.id)))
-    for number, row in enumerate(rows, start=1):
-        db.add(DoePoint(study_id=study.id, number=number, params=row, status="pending"))
-    db.flush()
-    job = jobs.enqueue(
-        db,
-        kind=JOB_KIND,
-        # 작업 기록에는 **실제로 부른 쪽**을 적는다 — 그 표의 물음이 그것이다.
-        requested_by=requested_by or owner,
-        work_id=work_id,
-        input={"study_id": str(study.id)},
-        options={},
-    )
-    study.job_id = job.id
-    db.commit()
+    try:
+        db.add(study)
+        db.flush()
+        study.local_dir = str(
+            files.study_dir(filestore.root() / "doe", study.name, str(study.id))
+        )
+        for number, row in enumerate(rows, start=1):
+            db.add(DoePoint(study_id=study.id, number=number, params=row, status="pending"))
+        db.flush()
+        job = jobs.enqueue(
+            db,
+            kind=JOB_KIND,
+            # 작업 기록에는 **실제로 부른 쪽**을 적는다 — 그 표의 물음이 그것이다.
+            requested_by=requested_by or owner,
+            work_id=work_id,
+            input={"study_id": str(study.id)},
+            options={},
+        )
+        study.job_id = job.id
+        if before_commit is not None:
+            before_commit(study)
+        db.commit()
+    except IntegrityError as failure:
+        # **같은 열쇠로 동시에 둘** — 앞의 조회는 둘 다 비었고, 유일 색인이 하나를 막았다.
+        # 먼저 생긴 것을 준다(작업 큐 · 기록도 함께 되돌아간다).
+        db.rollback()
+        if not idempotency_key or KEY_INDEX not in str(failure.orig):
+            raise
+        found = same_key()
+        if found is None:
+            raise
+        return found, True
     db.refresh(study)
     return study, False
+
+
+#: 멱등 열쇠의 유일 색인 — 동시에 온 둘 중 하나가 여기에 걸린다.
+KEY_INDEX = "ux_doe_studies_owner_idempotency"
+
+
+def study_by_key(db: Session, owner: User, key: str) -> DoeStudy | None:
+    """(주인, 멱등 열쇠)로 이미 있는 스터디 — 자동 파이프라인의 제출이 먼저 찾는다."""
+    if not key:
+        return None
+    return db.scalar(
+        select(DoeStudy).where(DoeStudy.owner_id == owner.id, DoeStudy.idempotency_key == key)
+    )
 
 
 def clone_study(

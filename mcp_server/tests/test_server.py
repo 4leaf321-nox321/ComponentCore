@@ -831,6 +831,51 @@ def test_auto_check_는_본문을_그대로_넘기고_준비_안_됨은_성공�
     }
 
 
+def test_auto_submit_은_키까지_넘기고_not_ready_는_missing_을_싣는다(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    subject = {"project": "FAKE-TASK-001", "revision": "dv1"}
+    key = "a" * 64
+    answer = {"run_ref": "s1", "state": "queued", "created": True}
+    seen = _gateway_serve(monkeypatch, lambda _r: httpx.Response(200, json=answer))
+    got = _through_fastmcp(
+        "auto_submit",
+        {"subject": subject, "profile": "bracket", "idem_key": key},
+        "Bearer svc",
+    )
+    assert got.isError is False and _auto_body(got) == answer
+    assert seen[0].url.path == "/api/auto/submit"
+    assert _auto_body_of(seen[0]) == {
+        "subject": subject,
+        "profile": "bracket",
+        "idem_key": key,
+        "upstream": None,
+    }
+
+    missing = [{"kind": "project_key", "name": "project", "why": "없다"}]
+    _gateway_serve(
+        monkeypatch,
+        lambda _r: httpx.Response(
+            409,
+            json={
+                "error": {
+                    "code": "CCR-AUTO-0007",
+                    "message": "입력이 갖춰지지 않아 내지 않았습니다",
+                    "details": {"reason": "not_ready", "missing": missing},
+                }
+            },
+        ),
+    )
+    got = _through_fastmcp(
+        "auto_submit",
+        {"subject": subject, "profile": "bracket", "idem_key": key},
+        "Bearer svc",
+    )
+    assert got.isError is True
+    body = _auto_body(got)
+    assert body["error"] == "not_ready" and body["missing"] == missing
+
+
 def _auto_body_of(request: httpx.Request) -> Any:
     import json
 
@@ -840,7 +885,9 @@ def _auto_body_of(request: httpx.Request) -> Any:
 def test_auto_도구의_읽기_표시는_제출만_빼고_단다() -> None:
     tools = {one.name: one for one in asyncio.run(server.mcp.list_tools())}
     autos = {name for name in tools if name.startswith("auto_")}
-    assert {"auto_profiles", "auto_check"} <= autos
+    assert {"auto_profiles", "auto_check", "auto_submit"} <= autos
+    submit = tools["auto_submit"].annotations
+    assert submit is not None and submit.destructiveHint is False
     for name in autos:
         hint = tools[name].annotations.readOnlyHint if tools[name].annotations else None
         assert hint is (None if name == "auto_submit" else True), name

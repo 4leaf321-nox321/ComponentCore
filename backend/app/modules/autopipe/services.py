@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -22,7 +23,7 @@ from app.config import get_settings
 from app.core import conditions as condition_model
 from app.core import doe as engine
 from app.modules.accounts.models import User
-from app.modules.autopipe.models import AutoProfile, AutoProfileVersion
+from app.modules.autopipe.models import AutoProfile, AutoProfileVersion, AutoRun
 from app.modules.autopipe.schemas import (
     AutoCatalogOut,
     AutoCheckIn,
@@ -32,12 +33,17 @@ from app.modules.autopipe.schemas import (
     AutoProfileOut,
     AutoProfileVersionOut,
     AutoServiceOut,
+    AutoSubmitIn,
+    AutoSubmitOut,
     InputOut,
     MissingKind,
     MissingOut,
+    RunState,
 )
 from app.modules.cad import services as cad
 from app.modules.doe import services as doe
+from app.modules.doe.models import DoeStudy
+from app.modules.jobs.models import Job
 from app.modules.objects.models import ObjectInstance, ObjectLink
 from app.modules.ontology.models import ObjectType
 from app.modules.tagging.models import TAG_RELATION
@@ -546,4 +552,146 @@ def check(db: Session, ask: AutoCheckIn) -> AutoCheckOut:
         ready=prepared is not None,
         missing=missing,
         inputs=prepared.inputs if prepared else [],
+    )
+
+
+# --- auto_submit --------------------------------------------------------------------
+
+#: 엔진이 짓는 멱등 키의 모양 — 64자 소문자 16진수(계약 v1.3).
+IDEM_KEY = re.compile(r"^[0-9a-f]{64}$")
+
+#: 스터디 이름의 길이(`doe_studies.name`).
+NAME_MAX = 120
+
+#: 거절 글에 까닭을 몇 개까지 잇나.
+WHY_SHOWN = 5
+
+
+def _reason(word: str, **extra: Any) -> dict[str, Any]:
+    """오류 봉투의 `details` — MCP 가 `reason` 을 계약의 `error` 낱말로 옮긴다(ADR 0016 의
+    9)."""
+    return {"reason": word, **extra}
+
+
+def run_state(db: Session, study: DoeStudy, run: AutoRun | None) -> RunState:
+    """자동 실행의 상태(ADR 0016 의 7). 다 만들고 내보내기를 기다리는 동안은 `running` 이다 —
+    엔진에게 「끝났다」 는 공유 폴더에 놓였다는 뜻이어야 한다."""
+    if run is not None:
+        if run.export_state == "exported":
+            return "done"
+        if run.export_state == "failed":
+            return "failed"
+        if run.export_state == "cancelled":
+            return "cancelled"
+    job = db.get(Job, study.job_id) if study.job_id else None
+    if job is None or job.status == "queued":
+        return "queued"
+    return "running"
+
+
+def _run_of(db: Session, study: DoeStudy) -> AutoRun | None:
+    return db.scalar(select(AutoRun).where(AutoRun.study_id == study.id))
+
+
+def _study_name(work: str, profile: str) -> str:
+    """`<작업 이름> · <profile>` — 길면 작업 이름을 줄인다(profile 은 남긴다)."""
+    tail = f" · {profile}"
+    return f"{work.strip()[: NAME_MAX - len(tail)]}{tail}"
+
+
+def submit(db: Session, service: User, ask: AutoSubmitIn) -> AutoSubmitOut:
+    """`auto_submit` — 키로 먼저 찾고 **견주지 않는다**(ADR 0016 의 5).
+
+    없으면 확인(`prepare`)과 같은 검사를 하고, 걸리면 `not_ready` 와 `missing[]` 이다. 스터디의
+    주인은 서비스 계정이고, 대상 작업 · 레시피 참조는 작업 주인 기준으로 본다. 자동 실행
+    기록은 스터디와 같은 트랜잭션에 들어간다. 접수만 하고 돌아온다 — 설계점은 워커가 만든다."""
+    if not IDEM_KEY.match(ask.idem_key):
+        raise AppError(
+            code("AUTO", 6),
+            "idem_key 는 64자 소문자 16진수여야 합니다.",
+            details=_reason("bad_request"),
+        )
+    found = doe.study_by_key(db, service, ask.idem_key)
+    if found is not None:
+        return AutoSubmitOut(
+            run_ref=str(found.id),
+            state=run_state(db, found, _run_of(db, found)),
+            created=False,
+        )
+    missing, prepared = prepare(db, ask)
+    if prepared is None:
+        raise AppError(
+            code("AUTO", 7),
+            "입력이 갖춰지지 않아 내지 않았습니다 — "
+            + " ".join(one.why[:160] for one in missing[:WHY_SHOWN]),
+            status=409,
+            details=_reason("not_ready", missing=[one.model_dump() for one in missing]),
+        )
+    profile, work, version, body = (
+        prepared.profile,
+        prepared.work,
+        prepared.version,
+        prepared.body,
+    )
+    subject = ask.subject.model_dump()
+    inputs = [one.model_dump() for one in prepared.inputs]
+
+    def record(study: DoeStudy) -> None:
+        db.add(
+            AutoRun(
+                study_id=study.id,
+                service_id=service.id,
+                idem_key=ask.idem_key,
+                subject=subject,
+                profile_id=profile.id,
+                profile_slug=profile.slug,
+                profile_version=profile.version,
+                work_id=work.id,
+                work_version=version.number,
+                inputs=inputs,
+            )
+        )
+
+    try:
+        study, existed = doe.create_study(
+            db,
+            owner=service,
+            name=_study_name(work.name, profile.slug),
+            description=(
+                f"자동 파이프라인 — 과제 {subject.get('project')} · profile "
+                f"{profile.slug}@{profile.version} · 작업 버전 {version.number}"
+            ),
+            recipe=version.recipe,
+            factors=body.get("factors") or [],
+            method=body.get("method", "factorial"),
+            samples=int(body.get("samples") or 1),
+            seed=int(body.get("seed") or 1),
+            work_id=work.id,
+            conditions=version.conditions or {},
+            idempotency_key=ask.idem_key,
+            constraints=body.get("constraints") or [],
+            outputs=body.get("outputs") or None,
+            works_for=prepared.owner,
+            compare=False,
+            source_meta={
+                "auto": {
+                    "subject": subject,
+                    "profile": profile.slug,
+                    "profile_version": profile.version,
+                }
+            },
+            before_commit=record,
+        )
+    except AppError as failure:
+        # 확인은 지났는데 생성이 막혔다 — 그사이 능력표 · 설정이 바뀌었다.
+        raise AppError(
+            code("AUTO", 8),
+            f"생성이 거절되었습니다: [{failure.code}] {failure.message}",
+            status=409,
+            details=_reason("rejected", code=failure.code),
+        ) from failure
+    return AutoSubmitOut(
+        run_ref=str(study.id),
+        state=run_state(db, study, _run_of(db, study)),
+        created=not existed,
     )

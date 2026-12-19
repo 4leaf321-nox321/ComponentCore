@@ -115,6 +115,12 @@ class DoeStudy(Base):
     `method` · `samples` · `seed` · `factors` 가 말한다."""
     outputs: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
     """설계점마다 **더 내보낼 것** — `midsurface`(셸 해석용 중간면 STEP, `<형상>_mid.step`)."""
+    source_meta: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default="{}"
+    )
+    """**어디서 왔나** — 사람이 만든 것은 비어 있다. 자동 파이프라인이 만든 것은
+    `{"auto": {"subject", "profile", "profile_version"}}` 이고, `study.json` 이 그대로 싣는다
+    (ADR 0016 의 10). 받는 쪽은 `auto.subject.project` 로 과제를 견준다."""
     method: Mapped[str] = mapped_column(String(20), default="factorial")
     samples: Mapped[int] = mapped_column(Integer, default=20)
     seed: Mapped[int] = mapped_column(Integer, default=1)

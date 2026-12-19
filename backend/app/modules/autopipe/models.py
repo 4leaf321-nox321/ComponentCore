@@ -1,4 +1,6 @@
-"""자동 파이프라인의 profile — **판을 쌓는다**(ADR 0016 의 2).
+"""자동 파이프라인의 profile 과 자동 실행(ADR 0016 의 2 · 5).
+
+**profile 은 판을 쌓는다.**
 
 profile 하나는 「어느 인자를 어떻게 훑을까」(`factors` · `method` · `samples` · `seed` ·
 `constraints` · `outputs`)다. 레시피와 해석 조건은 담지 않는다 — 그것은 과제에 이어진 작업의
@@ -18,10 +20,13 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
@@ -84,4 +89,77 @@ class AutoProfileVersion(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
+    )
+
+
+#: 자동 실행의 내보내기 상태 — `waiting` 에서 워커의 살림살이가 셋 가운데 하나로 옮긴다
+#: (ADR 0016 의 6).
+EXPORT_STATES = ("waiting", "exported", "failed", "cancelled")
+
+
+class AutoRun(Base):
+    """자동 실행 한 번 — 엔진이 낸 `auto_submit` 하나와 그것이 만든 스터디 하나.
+
+    스터디와 **같은 트랜잭션**에 들어간다(ADR 0016 의 5) — 둘 중 하나만 남으면 엔진은 키로
+    스터디를 찾는데 내보내기는 아무도 잇지 않는다. 엔진이 받은 글자(`subject` · profile)는
+    여기 그대로 두고 `auto_result` 가 그대로 돌려준다."""
+
+    __tablename__ = "doe_auto_runs"
+    __table_args__ = (
+        # 살림살이가 30초마다 「기다리는 것」 만 훑는다 — 끝난 실행은 쌓이기만 한다.
+        Index(
+            "ix_doe_auto_runs_waiting",
+            "created_at",
+            postgresql_where=text("export_state = 'waiting'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    study_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("doe_studies.id", ondelete="CASCADE"),
+        unique=True,
+    )
+    service_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    idem_key: Mapped[str] = mapped_column(String(64))
+    subject: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    """엔진이 보낸 그대로 — 과제 key · 개발 단계 · 앱별 id."""
+    profile_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("auto_profiles.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    profile_slug: Mapped[str] = mapped_column(String(64))
+    profile_version: Mapped[int] = mapped_column(Integer)
+    work_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("works.id", ondelete="SET NULL"), nullable=True
+    )
+    work_version: Mapped[int] = mapped_column(Integer)
+    inputs: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, default=list, server_default="[]"
+    )
+    """제출 때의 `inputs[]`(작업 · profile 의 ref 와 sha256) — 결과가 그대로 싣는다."""
+    export_state: Mapped[str] = mapped_column(
+        String(20), default="waiting", server_default="waiting"
+    )
+    export_error: Mapped[str] = mapped_column(Text, default="", server_default="")
+    """`failed` · `cancelled` 의 까닭 — 사람이 읽는 글. 다시 시도하는 동안에도 마지막 까닭을
+    적어 둔다."""
+    export_tries: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    export_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    """처음 내보내기를 시도한 때 — 여기서 30분이 지나면 `failed` 다."""
+    exported_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )

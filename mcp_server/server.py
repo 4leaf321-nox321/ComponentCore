@@ -3457,6 +3457,9 @@ _AUTO_ERROR_WORDS = {
 #: 읽기만 하는 넷 — 계약은 `auto_submit` 에만 `readOnlyHint` 를 달지 말라고 한다.
 _AUTO_READ = ToolAnnotations(readOnlyHint=True)
 
+#: 제출 — 쓰지만 지우지 않는다. 같은 키로 다시 부르면 같은 실행이다(SimEngBay 와 같은 표시).
+_AUTO_SUBMIT = ToolAnnotations(destructiveHint=False)
+
 
 def _auto_failed(error: str, detail: str, **extra: Any) -> CallToolResult:
     """계약의 실패 꼴 — `isError: true` 와 `{"error": <낱말>, "detail": <사람 글>}` 하나.
@@ -3558,6 +3561,27 @@ async def auto_check(
         "POST",
         "/api/auto/check",
         {"subject": subject, "profile": profile, "upstream": upstream},
+    )
+
+
+@mcp.tool(annotations=_AUTO_SUBMIT)
+async def auto_submit(
+    ctx: Context,
+    subject: dict[str, Any],
+    profile: str,
+    idem_key: str,
+    upstream: dict[str, Any] | None = None,
+) -> Any:
+    """**자동 파이프라인 엔진 전용.** 과제 태그가 붙은 작업에 profile 의 형상 DOE 를 서비스
+    계정 명의로 접수한다 — 설계점은 워커가 만들고, 다 되면 공유 폴더로 저절로 내보낸다. 같은
+    `idem_key`(64자 소문자 16진수)로 다시 부르면 새로 만들지 않고 같은 `run_ref` 를
+    `created: false` 로 준다. 입력이 안 갖춰졌으면 만들지 않고 `not_ready` 와 `missing` 으로
+    실패한다."""
+    return await _auto(
+        ctx,
+        "POST",
+        "/api/auto/submit",
+        {"subject": subject, "profile": profile, "idem_key": idem_key, "upstream": upstream},
     )
 
 

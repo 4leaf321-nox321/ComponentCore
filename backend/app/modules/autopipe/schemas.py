@@ -131,3 +131,20 @@ class AutoCheckOut(BaseModel):
     ready: bool
     missing: list[MissingOut]
     inputs: list[InputOut]
+
+
+class AutoSubmitIn(AutoCheckIn):
+    idem_key: str = Field(min_length=1, max_length=200)
+    """엔진이 지은 64자 소문자 16진수 — 모양은 서비스가 본다(`bad_request` 로 답하려고)."""
+
+
+#: 자동 실행의 상태 — 계약의 다섯 낱말(ADR 0016 의 7).
+RunState = Literal["queued", "running", "done", "failed", "cancelled"]
+
+
+class AutoSubmitOut(BaseModel):
+    run_ref: str
+    """스터디 id — `auto_status` · `auto_result` 가 받는다."""
+    state: RunState
+    created: bool
+    """새로 만들었나. 같은 키로 다시 오면 false 이고 같은 `run_ref` 다."""
