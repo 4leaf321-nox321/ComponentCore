@@ -808,10 +808,39 @@ def test_auto_도구는_계약의_꼴로_답하고_401_만_게이트웨이가_�
     assert got.isError is True and _auto_body(got)["error"] == "infra"
 
 
+def test_auto_check_는_본문을_그대로_넘기고_준비_안_됨은_성공으로_준다(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`ready: false` 는 실패가 아니다 — 엔진이 `missing[]` 을 읽어 사람에게 묻는다."""
+    answer = {
+        "ready": False,
+        "missing": [{"kind": "project_key", "name": "project", "why": "없다"}],
+        "inputs": [],
+    }
+    seen = _gateway_serve(monkeypatch, lambda _r: httpx.Response(200, json=answer))
+    subject = {"project": "FAKE-TASK-001", "revision": "dv1"}
+    got = _through_fastmcp(
+        "auto_check", {"subject": subject, "profile": "bracket"}, "Bearer svc"
+    )
+    assert got.isError is False and _auto_body(got) == answer
+    assert seen[0].method == "POST" and seen[0].url.path == "/api/auto/check"
+    assert _auto_body_of(seen[0]) == {
+        "subject": subject,
+        "profile": "bracket",
+        "upstream": None,
+    }
+
+
+def _auto_body_of(request: httpx.Request) -> Any:
+    import json
+
+    return json.loads(request.content)
+
+
 def test_auto_도구의_읽기_표시는_제출만_빼고_단다() -> None:
     tools = {one.name: one for one in asyncio.run(server.mcp.list_tools())}
     autos = {name for name in tools if name.startswith("auto_")}
-    assert "auto_profiles" in autos
+    assert {"auto_profiles", "auto_check"} <= autos
     for name in autos:
         hint = tools[name].annotations.readOnlyHint if tools[name].annotations else None
         assert hint is (None if name == "auto_submit" else True), name

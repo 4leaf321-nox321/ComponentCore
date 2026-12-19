@@ -21,6 +21,7 @@ from collections import Counter, OrderedDict
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -64,6 +65,34 @@ JOB_KIND = "doe"
 
 def _settings_root() -> Path:
     return Path(get_settings().doe_export_root)
+
+
+#: 공유 폴더 맨 위의 표지 — 있어야 **자동** 내보내기를 한다(ADR 0016 의 6). 없으면 마운트가
+#: 빠진 것으로 본다 — 그 서버의 로컬 디스크에 써 놓고 「다 됐다」 고 답하지 않으려는 것이다.
+#: 운영자가 배포 때 한 번 만든다. 받는 쪽 폴더 찾기는 점으로 시작하는 이름을 건너뛴다.
+SHARE_MARKER = ".compcore-share"
+
+
+def share_problem() -> str | None:
+    """공유 폴더를 **읽기만으로** 본다 — 폴더 · 표지 · 쓰기 권한. 문제없으면 None.
+
+    `check_root` 와 달리 만들지도 써 보지도 않는다(자동 파이프라인의 확인은 아무것도 바꾸지
+    않는다). 권한은 `os.access` 로만 본다 — 실제로 쓸 수 있는지는 내보낼 때 안다."""
+    root = _settings_root()
+    shown = files.windows_path(root)
+    try:
+        if not root.is_dir():
+            return f"공유 폴더가 없습니다: {shown}"
+        if not (root / SHARE_MARKER).is_file():
+            return (
+                f"공유 폴더에 표지({SHARE_MARKER})가 없습니다. 마운트가 빠졌을 수 있습니다: "
+                f"{shown}"
+            )
+    except OSError as failure:
+        return f"공유 폴더를 읽을 수 없습니다: {shown} ({failure.strerror})"
+    if not os.access(root, os.W_OK | os.X_OK):
+        return f"공유 폴더에 쓸 권한이 없습니다: {shown}"
+    return None
 
 
 def check_root() -> Path:
@@ -737,6 +766,182 @@ def probe(db: Session, owner: User, raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@dataclass
+class StudyRequest:
+    """생성 요청 한 벌을 **다듬은 것** — 멱등 지문과 검사가 같은 값을 본다."""
+
+    recipe: dict[str, Any]
+    conditions: dict[str, Any]
+    factors: list[dict[str, Any]]
+    method: str
+    samples: int
+    seed: int
+    constraints: list[str]
+    checks: dict[str, Any]
+    table: list[dict[str, Any]] | None
+    measures: list[dict[str, Any]] | None
+    outputs: list[str] | None
+
+
+@dataclass
+class CheckedRequest:
+    """검사를 지난 요청 — 잴 값과 설계점 표, 그리고 도면의 파트 이름(못 만들면 None)."""
+
+    measures: list[dict[str, Any]]
+    points: list[dict[str, float | str]]
+    bodies: list[str] | None
+
+
+def _normalized(
+    *,
+    recipe: dict[str, Any],
+    conditions: dict[str, Any],
+    factors: list[dict[str, Any]],
+    method: str,
+    samples: int,
+    seed: int,
+    constraints: list[str] | None,
+    checks: dict[str, Any] | None,
+    table: list[dict[str, Any]] | None,
+    measures: list[dict[str, Any]] | None,
+    outputs: list[str] | None,
+) -> StudyRequest:
+    """요청을 다듬는다 — **아무것도 쓰지 않는다.** 멱등 지문이 이 값으로 지어지므로 재시도도
+    같은 값을 내야 한다."""
+    # **쉘로 푸는 파트가 있으면 중간면은 고르지 않아도 나간다** — 쉘 요소는 중간면과 두께로
+    # 짓는다. 멱등 지문보다 먼저 채워 재시도도 같은 지문을 낸다.
+    if condition_model.has_shell(conditions):
+        outputs = sorted({*(outputs or []), "midsurface"})
+    if not factors and method != "table":
+        # **설계 하나**(해석용으로 내보내기) — 인자가 없으면 지금 도면 그대로 설계점 하나.
+        # 방식 · 표본 · 표 · 제약은 뜻이 없다. 표 방식은 인자를 표의 열에서 짓는다(아래).
+        method, samples, table, constraints = "factorial", 1, None, []
+    try:
+        constraints = engine.parse_constraints(constraints)
+    except engine.DoeError as failure:
+        raise AppError(code("DOE", 23), str(failure)) from failure
+    checks = dict(checks or {})
+    try:
+        checking.thresholds(checks)
+    except checking.QualityError as failure:
+        raise AppError(code("DOE", 24), str(failure)) from failure
+    if method == "table":
+        # 표가 값을 주는 변수는 정의를 표에 맞춘다(결과 화면 · README 가 정의를 읽는다).
+        factors = _table_factors(factors, table)
+        table = _normal_table(factors, table or [])
+        samples = len(table)
+    else:
+        table = None
+    return StudyRequest(
+        recipe=recipe,
+        conditions=conditions,
+        factors=factors,
+        method=method,
+        samples=samples,
+        seed=seed,
+        constraints=constraints,
+        checks=checks,
+        table=table,
+        measures=measures,
+        outputs=outputs,
+    )
+
+
+def _checked(db: Session, ask: StudyRequest) -> CheckedRequest:
+    """생성 전에 볼 것을 **모두** 본다 — 레시피 · 인자 이름 · 해석 조건(능력표까지) · 잴 값 ·
+    설계점 표(점 수 상한). **아무것도 쓰지 않는다**(자동 파이프라인의 확인이 그대로 부른다 —
+    ADR 0016 의 4). 둘이 따로 놀면 「확인은 통과했는데 제출이 막히는」 일이 생긴다."""
+    recipe, conditions, factors = ask.recipe, ask.conditions, ask.factors
+    try:
+        parse(recipe)
+    except RecipeValidationError as failure:
+        raise AppError(
+            code("DOE", 4),
+            "레시피가 올바르지 않습니다.",
+            details={"problems": failure.problems},
+        ) from failure
+    _check_factor_names(recipe, factors)
+    swaps = engine.material_factors(factors)
+    # **조건을 지금 검증한다.** 설계점 마흔 개를 만든 뒤에 「그런 이름표가 없다」 를 알면
+    # 늦다 — 그때는 폴더에 반쪽짜리가 남는다.
+    #
+    # 바디 이름까지 본다: 물성을 없는 바디에 붙이면 해석이 그 바디를 **맨몸으로** 푼다.
+    # 여기가 정작 해석으로 나가는 자리라 작업 저장보다 더 중요하다.
+    #
+    # 대상 솔버가 정해진 케이스는 받는 쪽 능력표로 거른다 — 저장한 뒤 복사본이 갱신됐을 수
+    # 있다.
+    body_rows = _body_rows(recipe)
+    tables = capabilities_store.tables(db)
+    try:
+        condition_model.parse(
+            conditions,
+            _names_of(body_rows),
+            frames.recipe_frame_names(recipe),
+            _sheets_of(body_rows),
+            capabilities=tables,
+        )
+    except condition_model.ConditionError as failure:
+        raise AppError(code("DOE", 15), f"해석 조건: {failure}") from failure
+    if swaps:
+        _check_material_factors(recipe, conditions, factors)
+    v2 = conditions_v2(db)
+    # v2 로 낼 때 대상 솔버를 비운 케이스의 하중 단계 · 소성은 복사본의 모든 솔버가 읽어야
+    # 한다 — 받는 쪽은 모르는 칸을 말없이 버린다.
+    if v2 and tables is not None and conditions:
+        try:
+            condition_model.check_untargeted(condition_model.parse(conditions), tables)
+        except condition_model.ConditionError as failure:
+            raise AppError(code("DOE", 15), f"해석 조건: {failure}") from failure
+    _check_condition_factors(recipe, conditions or {}, factors, tables, v2=v2)
+    measures = _measures(ask.measures, recipe, conditions, factors)
+    points = _points(
+        db,
+        {
+            "factors": factors,
+            "method": ask.method,
+            "samples": ask.samples,
+            "seed": ask.seed,
+            "recipe": recipe,
+            "constraints": ask.constraints,
+            "table": ask.table,
+        },
+    )
+    return CheckedRequest(measures=measures, points=points, bodies=_names_of(body_rows))
+
+
+def check_request(
+    db: Session,
+    *,
+    recipe: dict[str, Any],
+    conditions: dict[str, Any],
+    factors: list[dict[str, Any]],
+    method: str,
+    samples: int,
+    seed: int,
+    constraints: list[str] | None = None,
+    outputs: list[str] | None = None,
+) -> CheckedRequest:
+    """**읽기만 하는 생성 검사** — `create_study` 가 스터디를 만들기 전에 보는 것과 같다.
+
+    권한(작업 주인 · 레시피 참조)은 보지 않는다 — 부르는 쪽이 따로 판정한다(자동 파이프라인은
+    「과제 태그가 붙은 작업」 으로, ADR 0016 의 4). 걸리면 `create_study` 와 같은
+    `AppError`."""
+    ask = _normalized(
+        recipe=recipe,
+        conditions=conditions,
+        factors=factors,
+        method=method,
+        samples=samples,
+        seed=seed,
+        constraints=constraints,
+        checks=None,
+        table=None,
+        measures=None,
+        outputs=outputs,
+    )
+    return _checked(db, ask)
+
+
 def create_study(
     db: Session,
     *,
@@ -789,30 +994,21 @@ def create_study(
     cad.require_references(db, recipe, owner)
     if conditions is None:
         conditions = _work_conditions(db, work_id, owner) if work_id else {}
-    # **쉘로 푸는 파트가 있으면 중간면은 고르지 않아도 나간다** — 쉘 요소는 중간면과 두께로
-    # 짓는다. 멱등 지문보다 먼저 채워 재시도도 같은 지문을 낸다.
-    if condition_model.has_shell(conditions):
-        outputs = sorted({*(outputs or []), "midsurface"})
-    if not factors and method != "table":
-        # **설계 하나**(해석용으로 내보내기) — 인자가 없으면 지금 도면 그대로 설계점 하나.
-        # 방식 · 표본 · 표 · 제약은 뜻이 없다. 표 방식은 인자를 표의 열에서 짓는다(아래).
-        method, samples, table, constraints = "factorial", 1, None, []
-    try:
-        constraints = engine.parse_constraints(constraints)
-    except engine.DoeError as failure:
-        raise AppError(code("DOE", 23), str(failure)) from failure
-    checks = dict(checks or {})
-    try:
-        checking.thresholds(checks)
-    except checking.QualityError as failure:
-        raise AppError(code("DOE", 24), str(failure)) from failure
-    if method == "table":
-        # 표가 값을 주는 변수는 정의를 표에 맞춘다(결과 화면 · README 가 정의를 읽는다).
-        factors = _table_factors(factors, table)
-        table = _normal_table(factors, table or [])
-        samples = len(table)
-    else:
-        table = None
+    ask = _normalized(
+        recipe=recipe,
+        conditions=conditions,
+        factors=factors,
+        method=method,
+        samples=samples,
+        seed=seed,
+        constraints=constraints,
+        checks=checks,
+        table=table,
+        measures=measures,
+        outputs=outputs,
+    )
+    factors, method, samples, table = ask.factors, ask.method, ask.samples, ask.table
+    constraints, checks, outputs = ask.constraints, ask.checks, ask.outputs
     if idempotency_key:
         found = db.scalar(
             select(DoeStudy).where(
@@ -843,60 +1039,8 @@ def create_study(
                     "일치시키십시오.",
                 )
             return found, True
-    try:
-        parse(recipe)
-    except RecipeValidationError as failure:
-        raise AppError(
-            code("DOE", 4),
-            "레시피가 올바르지 않습니다.",
-            details={"problems": failure.problems},
-        ) from failure
-    _check_factor_names(recipe, factors)
-    swaps = engine.material_factors(factors)
-    # **조건을 지금 검증한다.** 설계점 마흔 개를 만든 뒤에 「그런 이름표가 없다」 를 알면
-    # 늦다 — 그때는 폴더에 반쪽짜리가 남는다.
-    #
-    # 바디 이름까지 본다: 물성을 없는 바디에 붙이면 해석이 그 바디를 **맨몸으로** 푼다.
-    # 여기가 정작 해석으로 나가는 자리라 작업 저장보다 더 중요하다.
-    #
-    # 대상 솔버가 정해진 케이스는 받는 쪽 능력표로 거른다 — 저장한 뒤 복사본이 갱신됐을 수
-    # 있다.
-    rows = _body_rows(recipe)
-    tables = capabilities_store.tables(db)
-    try:
-        condition_model.parse(
-            conditions,
-            _names_of(rows),
-            frames.recipe_frame_names(recipe),
-            _sheets_of(rows),
-            capabilities=tables,
-        )
-    except condition_model.ConditionError as failure:
-        raise AppError(code("DOE", 15), f"해석 조건: {failure}") from failure
-    if swaps:
-        _check_material_factors(recipe, conditions, factors)
-    v2 = conditions_v2(db)
-    # v2 로 낼 때 대상 솔버를 비운 케이스의 하중 단계 · 소성은 복사본의 모든 솔버가 읽어야
-    # 한다 — 받는 쪽은 모르는 칸을 말없이 버린다.
-    if v2 and tables is not None and conditions:
-        try:
-            condition_model.check_untargeted(condition_model.parse(conditions), tables)
-        except condition_model.ConditionError as failure:
-            raise AppError(code("DOE", 15), f"해석 조건: {failure}") from failure
-    _check_condition_factors(recipe, conditions or {}, factors, tables, v2=v2)
-    measures = _measures(measures, recipe, conditions, factors)
-    rows = _points(
-        db,
-        {
-            "factors": factors,
-            "method": method,
-            "samples": samples,
-            "seed": seed,
-            "recipe": recipe,
-            "constraints": constraints,
-            "table": table,
-        },
-    )
+    done = _checked(db, ask)
+    measures, rows = done.measures, done.points
     study = DoeStudy(
         name=name.strip(),
         description=description.strip(),

@@ -168,6 +168,8 @@ def test_profile_은_꺼진_채로_생기고_켠_것만_auto_profiles_에_나온
         "inputs": [],
         "sync": False,
         "outputs": ["compcore_study", "metrics"],
+        # 대략치 — 제약을 거르기 전의 설계점 수(두께 3단계).
+        "cost": {"points": 3},
     }
 
 

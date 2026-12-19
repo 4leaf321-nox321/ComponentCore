@@ -8643,6 +8643,48 @@
         }
       }
     },
+    "/api/auto/check": {
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Check",
+        "description": "준비됐나 — 과제의 작업 · profile · 해석 조건 · 재료 · 공유 폴더. **아무것도 바꾸지\n않는다**(POST 인 것은 본문이 있어서다).",
+        "operationId": "auto_check_api_auto_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoCheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoCheckOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auto/admin/service": {
       "get": {
         "tags": [
@@ -27667,6 +27709,66 @@
         ],
         "title": "AutoCatalogOut"
       },
+      "AutoCheckIn": {
+        "properties": {
+          "subject": {
+            "$ref": "#/components/schemas/AutoSubject"
+          },
+          "profile": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Profile"
+          },
+          "upstream": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upstream"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject",
+          "profile"
+        ],
+        "title": "AutoCheckIn"
+      },
+      "AutoCheckOut": {
+        "properties": {
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "missing": {
+            "items": {
+              "$ref": "#/components/schemas/MissingOut"
+            },
+            "type": "array",
+            "title": "Missing"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/InputOut"
+            },
+            "type": "array",
+            "title": "Inputs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ready",
+          "missing",
+          "inputs"
+        ],
+        "title": "AutoCheckOut"
+      },
       "AutoProfileBody": {
         "properties": {
           "factors": {
@@ -27766,6 +27868,18 @@
             },
             "type": "array",
             "title": "Outputs"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
           }
         },
         "type": "object",
@@ -27952,6 +28066,42 @@
         ],
         "title": "AutoServiceOut",
         "description": "관리 화면의 서비스 계정 상태 — 무엇이 빠져 `service_identity` 가 거짓인지 보인다."
+      },
+      "AutoSubject": {
+        "properties": {
+          "project": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "refs": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Refs"
+          }
+        },
+        "type": "object",
+        "title": "AutoSubject",
+        "description": "엔진이 넘기는 대상 — 과제 key(과제코드) · 개발 단계 · 앱별 id. **받은 글자 그대로**\n돌려주고 견준다. 모르면 null 이고, 짐작해서 채우지 않는다."
       },
       "BLifeOut": {
         "properties": {
@@ -37151,6 +37301,29 @@
         ],
         "title": "InferOut"
       },
+      "InputOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "ref": {
+            "type": "string",
+            "title": "Ref"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "ref",
+          "sha256"
+        ],
+        "title": "InputOut"
+      },
       "InterfaceUsageOut": {
         "properties": {
           "slug": {
@@ -40356,6 +40529,37 @@
           "recipe"
         ],
         "title": "MidSurfaceRequest"
+      },
+      "MissingOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "project_key",
+              "revision",
+              "input",
+              "human_input",
+              "infra",
+              "permission"
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "why": {
+            "type": "string",
+            "title": "Why"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "why"
+        ],
+        "title": "MissingOut"
       },
       "MovedOut": {
         "properties": {

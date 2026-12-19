@@ -3542,6 +3542,25 @@ async def auto_profiles(ctx: Context) -> Any:
     return await _auto(ctx, "GET", "/api/auto/profiles")
 
 
+@mcp.tool(annotations=_AUTO_READ)
+async def auto_check(
+    ctx: Context,
+    subject: dict[str, Any],
+    profile: str,
+    upstream: dict[str, Any] | None = None,
+) -> Any:
+    """**자동 파이프라인 엔진 전용.** 이 과제(`subject.project` = 과제코드)를 profile 로 걸 수
+    있나 — 과제 태그가 붙은 작업 하나 · 인자 이름 · 점 수 · 해석 조건 · 재료 · 공유 폴더를
+    **읽기만으로** 본다. 답은 `ready` · `missing[]` · `inputs[]`. 형상 DOE 는 첫 단계라
+    `upstream` 을 쓰지 않는다."""
+    return await _auto(
+        ctx,
+        "POST",
+        "/api/auto/check",
+        {"subject": subject, "profile": profile, "upstream": upstream},
+    )
+
+
 # **기준정보 도구를 붙인다 — `mcp.run()` 보다 앞이어야 한다**(그 뒤의 등록은 운영에서 안
 # 붙는다, SP 가 겪은 것). 시험이 이 순서를 지킨다(`tests/test_ontology.py`).
 ontology.register(mcp)

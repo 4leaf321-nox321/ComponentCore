@@ -84,9 +84,50 @@ class AutoProfileEntryOut(BaseModel):
     """앞 단계에서 받아야 하는 것 — 형상 DOE 는 첫 단계라 없다."""
     sync: bool = False
     outputs: list[str] = Field(default_factory=list)
+    cost: dict[str, Any] | None = None
+    """대략치 — 포털의 그림자 모드가 「무엇을 얼마나 냈을지」 세는 데 쓴다. 형상 DOE 는 설계점
+    수(`points`, 제약을 거르기 전)를 싣는다. 걸리는 시간은 도면마다 달라 싣지 않는다."""
 
 
 class AutoCatalogOut(BaseModel):
     app_version: str
     service_identity: bool
     profiles: list[AutoProfileEntryOut]
+
+
+class AutoSubject(BaseModel):
+    """엔진이 넘기는 대상 — 과제 key(과제코드) · 개발 단계 · 앱별 id. **받은 글자 그대로**
+    돌려주고 견준다. 모르면 null 이고, 짐작해서 채우지 않는다."""
+
+    project: str | None = Field(default=None, max_length=200)
+    revision: str | None = Field(default=None, max_length=40)
+    refs: dict[str, Any] = Field(default_factory=dict)
+
+
+class AutoCheckIn(BaseModel):
+    subject: AutoSubject
+    profile: str = Field(min_length=1, max_length=64)
+    upstream: dict[str, Any] | None = None
+    """앞 단계의 결과 봉투 — 형상 DOE 는 첫 단계라 쓰지 않는다."""
+
+
+#: 계약의 `missing[].kind` — 규격 01 의 표 그대로.
+MissingKind = Literal["project_key", "revision", "input", "human_input", "infra", "permission"]
+
+
+class MissingOut(BaseModel):
+    kind: MissingKind
+    name: str
+    why: str
+
+
+class InputOut(BaseModel):
+    kind: str
+    ref: str
+    sha256: str
+
+
+class AutoCheckOut(BaseModel):
+    ready: bool
+    missing: list[MissingOut]
+    inputs: list[InputOut]

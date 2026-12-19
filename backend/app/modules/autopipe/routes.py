@@ -4,13 +4,14 @@
   전에도 「아직 못 받는다」 를 알려야 한다).
 - `/auto/admin/…` — profile 만들기 · 고치기 · 켜기와 서비스 계정 상태. **시스템 관리자만**(D5).
   포털 위임 토큰은 관리자 표시를 내리므로 CompCore 화면에 직접 로그인해서 한다.
+- `POST /auto/check` — `auto_check`. **서비스 계정이 `auto` 범위로**만 부른다. 읽기만 한다.
 
 서비스 계정 토큰(`auto` 범위)은 이 경로 아래만 읽고 쓴다(`main.register_platform`).
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -18,6 +19,8 @@ from app.modules.accounts.models import User
 from app.modules.autopipe import services
 from app.modules.autopipe.schemas import (
     AutoCatalogOut,
+    AutoCheckIn,
+    AutoCheckOut,
     AutoProfileEnabledIn,
     AutoProfileIn,
     AutoProfileOut,
@@ -25,7 +28,7 @@ from app.modules.autopipe.schemas import (
     AutoProfileVersionOut,
     AutoServiceOut,
 )
-from app.shared.auth import current_user, require_system_admin
+from app.shared.auth import current_user, granted_scopes, require_system_admin
 
 router = APIRouter(prefix="/auto", tags=["autopipe"])
 
@@ -36,6 +39,19 @@ def auto_profiles(
 ) -> AutoCatalogOut:
     """켠 profile · `service_identity` · `app_version`. 읽기만 한다."""
     return services.catalog(db)
+
+
+@router.post("/check", response_model=AutoCheckOut)
+def auto_check(
+    payload: AutoCheckIn,
+    request: Request,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> AutoCheckOut:
+    """준비됐나 — 과제의 작업 · profile · 해석 조건 · 재료 · 공유 폴더. **아무것도 바꾸지
+    않는다**(POST 인 것은 본문이 있어서다)."""
+    services.require_service(user, granted_scopes(request))
+    return services.check(db, payload)
 
 
 @router.get("/admin/service", response_model=AutoServiceOut)

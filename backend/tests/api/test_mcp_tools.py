@@ -30,7 +30,7 @@ class _FakeFastMCP:
     def __init__(self, *_args: Any, **_kwargs: Any) -> None:
         self.settings = SimpleNamespace()
 
-    def tool(self) -> Callable[[Any], Any]:
+    def tool(self, *_args: Any, **_kwargs: Any) -> Callable[[Any], Any]:
         return lambda function: function
 
 
@@ -42,14 +42,26 @@ class _FakeImage:
         self.format = format
 
 
+class _FakeModel:
+    """`mcp.types` 의 모델(`CallToolResult` · `TextContent` · `ToolAnnotations`) — 받은 칸을
+    그대로 든다. 자동 파이프라인 도구가 실패를 결과로 낸다(ADR 0016)."""
+
+    def __init__(self, **fields: Any) -> None:
+        self.__dict__.update(fields)
+
+
 def _load_server() -> Any:
     fake = types.ModuleType("mcp.server.fastmcp")
     fake.FastMCP = _FakeFastMCP  # type: ignore[attr-defined]
     fake.Context = object  # type: ignore[attr-defined]
     fake.Image = _FakeImage  # type: ignore[attr-defined]
+    fake_types = types.ModuleType("mcp.types")
+    for name in ("CallToolResult", "TextContent", "ToolAnnotations"):
+        setattr(fake_types, name, type(name, (_FakeModel,), {}))
     for name in ("mcp", "mcp.server"):
         sys.modules.setdefault(name, types.ModuleType(name))
     sys.modules["mcp.server.fastmcp"] = fake
+    sys.modules["mcp.types"] = fake_types
     # 서버는 옆 파일(기준정보 도구 `ontology` · `ontology_links`)을 import 한다 — 운영처럼 그
     # 폴더에서 뜬 것과 같게 폴더를 길에 넣는다.
     if str(SERVER_PY.parent) not in sys.path:

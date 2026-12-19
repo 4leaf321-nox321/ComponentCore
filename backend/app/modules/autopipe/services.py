@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import select
@@ -18,17 +19,29 @@ from sqlalchemy.orm import Session
 
 from app import version as app_version
 from app.config import get_settings
+from app.core import conditions as condition_model
 from app.core import doe as engine
 from app.modules.accounts.models import User
 from app.modules.autopipe.models import AutoProfile, AutoProfileVersion
 from app.modules.autopipe.schemas import (
     AutoCatalogOut,
+    AutoCheckIn,
+    AutoCheckOut,
     AutoProfileBody,
     AutoProfileEntryOut,
     AutoProfileOut,
     AutoProfileVersionOut,
     AutoServiceOut,
+    InputOut,
+    MissingKind,
+    MissingOut,
 )
+from app.modules.cad import services as cad
+from app.modules.doe import services as doe
+from app.modules.objects.models import ObjectInstance, ObjectLink
+from app.modules.ontology.models import ObjectType
+from app.modules.tagging.models import TAG_RELATION
+from app.modules.works.models import Work, WorkVersion
 from app.shared import audit
 from app.shared.errors import AppError, Forbidden, NotFound, code
 
@@ -37,6 +50,12 @@ SCOPE = "auto"
 
 #: 형상 DOE 단계가 엔진에 넘기는 것 — `artifacts` 의 `compcore_study` 와 봉투의 `metrics`.
 OUTPUTS = ["compcore_study", "metrics"]
+
+#: 과제를 비추는 온톨로지 타입 — key 가 과제코드다(PLM 사본, 2026-12-19 확인).
+PLM_TASK = "plm_task"
+
+#: 작업이 여럿일 때 이름을 몇 개까지 적나.
+NAMES_SHOWN = 5
 
 
 # --- 서비스 계정 ---------------------------------------------------------------------
@@ -297,7 +316,234 @@ def catalog(db: Session) -> AutoCatalogOut:
                 inputs=[],
                 sync=False,
                 outputs=list(OUTPUTS),
+                cost={"points": _points_asked(_current(db, one).body)},
             )
             for one in rows
         ],
+    )
+
+
+def _points_asked(body: dict[str, Any]) -> int:
+    """profile 이 내는 설계점 수 — **제약을 거르기 전**, 작업을 모르는 채로 센 대략치. 인자가
+    없으면 지금 도면 그대로 하나다(`doe.create_study` 의 「설계 하나」)."""
+    factors = body.get("factors") or []
+    if not factors:
+        return 1
+    try:
+        return engine.count(
+            engine.parse_factors(factors),
+            body.get("method", "factorial"),
+            int(body.get("samples") or 1),
+        )
+    except engine.DoeError:  # 저장 때 읽어 본 것이라 오지 않는다 — 오면 세지 않는다.
+        return 0
+
+
+# --- auto_check ---------------------------------------------------------------------
+
+
+#: DOE 생성 검사의 오류 → `missing[]` 의 이름. 레시피 자체(DOE-4)는 작업 탓, 해석
+#: 조건(DOE-15)은 조건 탓, 나머지(방식 · 인자 이름 · 점 수 · 제약)는 profile 의 인자 탓이다.
+_DOE_MISSING = {
+    code("DOE", 4): "work",
+    code("DOE", 15): "conditions",
+}
+
+
+@dataclass
+class Prepared:
+    """확인을 지난 한 벌 — 제출이 같은 값으로 스터디를 만든다(확인과 제출이 따로 놀지 않게)."""
+
+    profile: AutoProfile
+    body: dict[str, Any]
+    work: Work
+    version: WorkVersion
+    owner: User
+    points: int
+    inputs: list[InputOut] = field(default_factory=list)
+
+
+def _miss(kind: MissingKind, name: str, why: str) -> MissingOut:
+    return MissingOut(kind=kind, name=name, why=why)
+
+
+def _tasks(db: Session, project: str) -> list[uuid.UUID]:
+    """그 key 의 과제 — 받은 글자 **그대로** 견준다(이름 · 정규화로 넓히지 않는다)."""
+    return list(
+        db.scalars(
+            select(ObjectInstance.id)
+            .join(ObjectType, ObjectType.id == ObjectInstance.type_id)
+            .where(
+                ObjectType.slug == PLM_TASK,
+                ObjectInstance.key == project,
+                ObjectInstance.deleted_at.is_(None),
+                ObjectInstance.owner_workspace_id.is_(None),
+            )
+        )
+    )
+
+
+def _works(db: Session, tasks: list[uuid.UUID]) -> list[Work]:
+    """과제 태그가 붙은 작업 — 태그 선을 거꾸로 따라간다. 휴지통에 간 작업은 뺀다."""
+    return list(
+        db.scalars(
+            select(Work)
+            .join(ObjectLink, ObjectLink.src_id == Work.id)
+            .where(
+                ObjectLink.relation == TAG_RELATION,
+                ObjectLink.dst_id.in_(tasks),
+                Work.deleted_at.is_(None),
+            )
+            .distinct()
+            .order_by(Work.name, Work.id)
+        )
+    )
+
+
+def digest(value: Any) -> str:
+    """키를 정렬한 JSON 의 해시 — `inputs[].sha256`."""
+    return body_digest(value)
+
+
+def prepare(db: Session, ask: AutoCheckIn) -> tuple[list[MissingOut], Prepared | None]:
+    """확인 — 신원 다음의 모든 것을 **읽기만으로** 본다(ADR 0016 의 4).
+
+    순서는 profile → 과제 → 작업 → 생성 검사(인자 이름 · 점 수 · 해석 조건) → 재료 → 공유
+    폴더다. 앞의 것이 막히면 뒤를 볼 수 없는 것(작업을 못 찾으면 조건을 못 본다)은 거기서
+    멈추고, 공유 폴더는 따로라 늘 본다. 생성 검사는 `doe.check_request` — `create_study` 가
+    스터디를 만들기 전에 보는 것과 **같은 함수**다."""
+    missing: list[MissingOut] = []
+    prepared = _prepare(db, ask, missing)
+    problem = doe.share_problem()
+    if problem:
+        missing.append(_miss("infra", "share", problem))
+    return (missing, None) if missing else ([], prepared)
+
+
+def _prepare(db: Session, ask: AutoCheckIn, missing: list[MissingOut]) -> Prepared | None:
+    profile = db.scalar(select(AutoProfile).where(AutoProfile.slug == ask.profile))
+    if profile is None or not profile.enabled:
+        missing.append(
+            _miss(
+                "input",
+                "profile",
+                f"profile ‘{ask.profile}’이(가) 없거나 꺼져 있습니다(auto_profiles 로 켠 것을 "
+                "확인하십시오).",
+            )
+        )
+        return None
+    body = _current(db, profile).body
+    project = (ask.subject.project or "").strip()
+    tasks = _tasks(db, project) if project else []
+    if not tasks:
+        missing.append(
+            _miss(
+                "project_key",
+                "project",
+                f"CompCore 사본에 과제 ‘{project}’(plm_task)가 없습니다. 구독 · 동기화를 "
+                "확인하십시오."
+                if project
+                else "과제 key 가 없습니다(subject.project 가 null).",
+            )
+        )
+        return None
+    works = _works(db, tasks)
+    if not works:
+        missing.append(
+            _miss(
+                "input",
+                "work",
+                f"과제 ‘{project}’ 태그가 붙은 작업이 없습니다. 작업에 과제 태그를 "
+                "붙이십시오.",
+            )
+        )
+        return None
+    if len(works) > 1:
+        names = ", ".join(f"‘{one.name}’" for one in works[:NAMES_SHOWN])
+        more = f" 외 {len(works) - NAMES_SHOWN}개" if len(works) > NAMES_SHOWN else ""
+        missing.append(
+            _miss(
+                "human_input",
+                "work",
+                f"과제 ‘{project}’ 태그가 붙은 작업이 {len(works)}개입니다({names}{more}). "
+                "하나만 남기십시오.",
+            )
+        )
+        return None
+    work = works[0]
+    version = (
+        db.scalar(
+            select(WorkVersion).where(
+                WorkVersion.work_id == work.id, WorkVersion.number == work.current_version
+            )
+        )
+        if work.current_version
+        else None
+    )
+    owner = db.get(User, work.owner_id)
+    if version is None or owner is None:
+        missing.append(_miss("input", "work", f"작업 ‘{work.name}’에 저장된 버전이 없습니다."))
+        return None
+    recipe, conditions = version.recipe, version.conditions or {}
+    try:
+        # 레시피가 가리키는 것은 **작업 주인** 기준 — 사람이 자기 작업에서 쓸 수 있던 것.
+        cad.require_references(db, recipe, owner)
+        checked = doe.check_request(
+            db,
+            recipe=recipe,
+            conditions=conditions,
+            factors=body.get("factors") or [],
+            method=body.get("method", "factorial"),
+            samples=int(body.get("samples") or 1),
+            seed=int(body.get("seed") or 1),
+            constraints=body.get("constraints") or [],
+            outputs=body.get("outputs") or None,
+        )
+    except AppError as failure:
+        name = _DOE_MISSING.get(failure.code) or (
+            "work" if failure.code.startswith("CCR-CAD") else "factors"
+        )
+        missing.append(_miss("input", name, f"작업 ‘{work.name}’: {failure.message}"))
+        return None
+    if conditions and checked.bodies:
+        bare = condition_model.unmaterialed(conditions, checked.bodies)
+        if bare:
+            missing.append(
+                _miss(
+                    "human_input",
+                    "material",
+                    f"작업 ‘{work.name}’에 재료가 없는 파트가 있습니다: {', '.join(bare)}. "
+                    "재료를 붙이거나 해석 제외로 두십시오.",
+                )
+            )
+            return None
+    return Prepared(
+        profile=profile,
+        body=body,
+        work=work,
+        version=version,
+        owner=owner,
+        points=len(checked.points),
+        inputs=[
+            InputOut(
+                kind="compcore_work",
+                ref=f"{work.id}@{version.number}",
+                sha256=digest({"recipe": recipe, "conditions": conditions}),
+            ),
+            InputOut(
+                kind="compcore_profile",
+                ref=f"{profile.slug}@{profile.version}",
+                sha256=_current(db, profile).content_sha256,
+            ),
+        ],
+    )
+
+
+def check(db: Session, ask: AutoCheckIn) -> AutoCheckOut:
+    """`auto_check` — 준비되면 `inputs` 둘, 아니면 `missing[]`. 아무것도 바꾸지 않는다."""
+    missing, prepared = prepare(db, ask)
+    return AutoCheckOut(
+        ready=prepared is not None,
+        missing=missing,
+        inputs=prepared.inputs if prepared else [],
     )
