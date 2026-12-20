@@ -261,3 +261,91 @@ def test_되돌리기도_읽은_뒤_수정됐으면_409(client: TestClient, admi
     )
     assert fresh.status_code == 200, fresh.text
     assert fresh.json()["properties"] == {"w": 1, "c": "회색"}
+
+
+# --- 합치기 ---------------------------------------------------------------------------
+
+
+def test_합치기는_그_사이_고친_이긴_쪽의_칸을_덮지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """합치기는 이긴 쪽의 빈 칸을 진 쪽 값으로 채워 통째로 쓴다 — 이긴 쪽을 안 잠그고 읽어, 그
+    사이 끝난 이긴 쪽의 고치기(색)를 옛 값으로 되돌렸다."""
+    part = _part(client, admin)
+    winner = _make_object(client, admin, part, label="볼트", properties={"c": "회색"})
+    loser = _make_object(client, admin, part, label="볼트(중복)", properties={"w": 5})
+
+    answer = _while_other_writes(
+        db,
+        winner["id"],
+        {"c": "검정"},
+        lambda: client.post(
+            f"/api/objects/{part}/{loser['id']}/merge",
+            json={"into": winner["id"]},
+            headers=admin.headers,
+        ),
+    )
+    assert answer.status_code == 200, answer.text
+    assert _properties(client, admin, part, winner["id"]) == {"c": "검정", "w": 5}
+
+
+def test_합치기는_가리키는_것까지_id_차례로_잠가_일괄_수정과_서로_기다리지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """자기 타입을 가리키는 타입에서 — 일괄 수정은 고른 줄을 id 차례로 잠근다. 합치기가 진
+    쪽 · 이긴 쪽을 먼저 잡고 가리키는 객체를 나중에 잡으면, 가리키는 객체(작은 id)를 쥔 일괄
+    수정이 진 쪽(큰 id)을 기다리는 동안 합치기는 가리키는 객체를 기다린다 — 서로 기다린다.
+    합치기가 전부를 한 차례로 잡으면 일괄 수정은 진 쪽을 바로 얻는다."""
+    part = _part(client, admin)
+    _make_property(
+        client,
+        admin,
+        part,
+        key="parent",
+        label="상위",
+        data_type="object_ref",
+        ref_type_slug=part,
+    )
+    one = _make_object(client, admin, part, label="하나")
+    two = _make_object(client, admin, part, label="둘")
+    small, large = sorted((one, two), key=lambda row: str(row["id"]))
+    winner = _make_object(client, admin, part, label="남는 것")
+    # 작은 id 가 큰 id(질 쪽)를 가리킨다.
+    pointed = client.patch(
+        f"/api/objects/{part}/{small['id']}",
+        json={"properties": {"parent": large["id"]}},
+        headers=admin.headers,
+    )
+    assert pointed.status_code == 200, pointed.text
+
+    other = SessionLocal()
+    got: list[httpx.Response] = []
+    try:
+        # 일괄 수정이 id 차례로 잠그는 중 — 가리키는 객체(작은 id)를 쥐었다.
+        other.execute(
+            text("SELECT id FROM objects WHERE id = :id FOR UPDATE"), {"id": small["id"]}
+        )
+        worker = threading.Thread(
+            target=lambda: got.append(
+                client.post(
+                    f"/api/objects/{part}/{large['id']}/merge",
+                    json={"into": winner["id"]},
+                    headers=admin.headers,
+                )
+            )
+        )
+        worker.start()
+        _wait_until_blocked(db)
+        # 다음 줄(큰 id = 질 쪽) — 합치기가 아직 안 잡았으면 바로 얻는다.
+        other.execute(text("SET LOCAL lock_timeout = '10s'"))
+        other.execute(
+            text("SELECT id FROM objects WHERE id = :id FOR UPDATE"), {"id": large["id"]}
+        )
+        other.commit()
+        worker.join(timeout=30)
+        assert not worker.is_alive(), "합치기가 끝나지 않았다"
+    finally:
+        other.rollback()
+        other.close()
+    assert got and got[0].status_code == 200, got[0].text if got else "답 없음"
+    assert _properties(client, admin, part, small["id"]) == {"parent": winner["id"]}

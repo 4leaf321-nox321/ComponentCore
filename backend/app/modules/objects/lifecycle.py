@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
@@ -34,7 +34,7 @@ from app.modules.objects.models import ObjectInstance, ObjectRef, ObjectRelation
 from app.modules.ontology import interfaces
 from app.modules.ontology.models import ObjectType, PropertyDef, RelationType
 from app.shared import audit
-from app.shared.errors import AppError, Conflict, code
+from app.shared.errors import AppError, Conflict, NotFound, code
 from app.shared.permissions import require_owner_edit, visible_owner_clause
 
 
@@ -385,6 +385,40 @@ def _rewrite_property_refs(
     return touched
 
 
+def _lock_for_rewrite(db: Session, row: ObjectInstance, *also: ObjectInstance) -> None:
+    """지우는 · 지는 쪽(`row`), 이긴 쪽(`also`), 그리고 `row` 를 가리키는 객체 전부를 **id
+    차례로 한 문장에** 잠그고, `row` · `also` 를 잠근 뒤의 값으로 다시 읽는다(SP ADR 0103 §1).
+
+    합치기는 이긴 쪽의 속성을 읽어 빈 칸을 채운 뒤 통째로 쓴다. 안 잠그면 그 사이 끝난 이긴
+    쪽의 고치기가 소리 없이 옛 값으로 돌아간다. 둘만 잠그면 이번에는 차례가 갈린다. 가리키는
+    객체는 뒤에 칸 정의마다 잠그므로(`_rewrite_property_refs`), 자기 타입을 가리키는 타입에서
+    일괄 수정(id 차례로 잠금, `routes._editable_rows`)이 가리키는 객체를 쥔 채 지는 쪽을
+    기다리면 서로 기다린다. 그래서 처음에 **전부를 한 차례로** 잡는다. 뒤의 덩어리 잠금은 이미
+    쥔 줄이라 안 기다린다. 가리키는 수는 요청이면 상한 아래(`_require_inline`)이고, 작업이어도
+    어차피 전부 고쳐 쓸 줄이다. 세기만 하고 id 는 받아 오지 않는다.
+
+    그 사이 다른 합치기 · 지우기가 먼저 끝났으면 없는 것과 같은 말로 거절한다(OBJECTS-11)."""
+    # 세션에 실린 변경을 먼저 쓴다. 아래 다시 읽기(`populate_existing`)가 그것을 덮지 않게.
+    db.flush()
+    pinned = [row.id, *(one.id for one in also)]
+    pointing = select(ObjectRef.src_id).where(ObjectRef.dst_id == row.id)
+    locked = (
+        select(ObjectInstance.id)
+        .where(or_(ObjectInstance.id.in_(pinned), ObjectInstance.id.in_(pointing)))
+        .order_by(ObjectInstance.id)
+        .with_for_update(of=ObjectInstance)
+        .subquery()
+    )
+    db.execute(select(func.count()).select_from(locked))
+    db.scalars(
+        select(ObjectInstance)
+        .where(ObjectInstance.id.in_(pinned))
+        .execution_options(populate_existing=True)
+    ).all()
+    if any(one.deleted_at is not None for one in (row, *also)):
+        raise NotFound(code("OBJECTS", 11), "객체를 찾을 수 없습니다.")
+
+
 def delete_detaching(
     db: Session,
     user: User,
@@ -397,6 +431,7 @@ def delete_detaching(
     그 객체의 화면에서 「왜 이 칸이 비었지」 를 물으면 답이 있어야 한다."""
     if inline:
         _require_inline(db, row, object_type, what="참조를 비우고 지우기", job="detach")
+    _lock_for_rewrite(db, row)
     reason = f"{row.label} 을 삭제하면서 참조를 비움"
     cleared = _rewrite_property_refs(db, user, row, object_type, new_id=None, reason=reason)
     edges = list(
@@ -461,6 +496,8 @@ def merge_into(
     )
     if inline:
         _require_inline(db, row, object_type, what="합치기", job="merge")
+    # 둘과 가리키는 것 전부를 id 차례로 잠근다. 아래가 이긴 쪽의 칸을 읽어 통째로 쓴다.
+    _lock_for_rewrite(db, row, target)
     reason = f"{row.label} 을 {target.label} 에 합침"
     moved_refs = _rewrite_property_refs(
         db, user, row, object_type, new_id=target.id, reason=reason
