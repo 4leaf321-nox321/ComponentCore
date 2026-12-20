@@ -860,7 +860,7 @@ def test_auto_submit_은_키까지_넘기고_not_ready_는_missing_을_싣는다
             json={
                 "error": {
                     "code": "CCR-AUTO-0007",
-                    "message": "입력이 갖춰지지 않아 내지 않았습니다",
+                    "message": "입력이 부족하여 제출하지 않았습니다.",
                     "details": {"reason": "not_ready", "missing": missing},
                 }
             },

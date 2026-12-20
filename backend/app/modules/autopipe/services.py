@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, and_, func, not_, or_, select
 from sqlalchemy.orm import Session
 
 from app import version as app_version
@@ -61,7 +61,7 @@ from app.modules.ontology.models import ObjectType
 from app.modules.server import settings_store
 from app.modules.tagging.models import TAG_RELATION
 from app.modules.works.models import Work, WorkVersion
-from app.shared import audit
+from app.shared import audit, search
 from app.shared.errors import AppError, Forbidden, NotFound, code
 
 logger = logging.getLogger(__name__)
@@ -169,16 +169,16 @@ def preview_body(db: Session, body: AutoProfileBody) -> AutoProfilePreviewOut:
     warnings: list[str] = []
     if normal["method"] in ("lhs", "sobol") and normal["samples"] > max_samples:
         warnings.append(
-            f"표본 수 {normal['samples']}개가 서버 상한 {max_samples}개를 넘습니다 — "
-            "엔진이 걸면 확인에서 막힙니다."
+            f"표본 수 {normal['samples']}개가 서버 상한 {max_samples}개를 초과합니다. "
+            "이대로 실행하면 확인 단계에서 차단됩니다."
         )
     elif points > max_points:
         warnings.append(
-            f"설계점 {points}개가 서버 상한 {max_points}개를 넘습니다 — "
+            f"설계점 {points}개가 서버 상한 {max_points}개를 초과합니다. "
             + (
-                "제약으로 그 아래로 줄지 않으면 확인에서 막힙니다."
+                "제약을 적용해도 상한을 초과하면 확인 단계에서 차단됩니다."
                 if normal["constraints"]
-                else "엔진이 걸면 확인에서 막힙니다."
+                else "이대로 실행하면 확인 단계에서 차단됩니다."
             )
         )
     return AutoProfilePreviewOut(
@@ -199,7 +199,7 @@ def _current(db: Session, profile: AutoProfile) -> AutoProfileVersion:
         )
     )
     if found is None:  # 머리만 있고 판이 없는 줄은 만들지 않는다 — 생기면 버그다.
-        raise AppError(code("AUTO", 3), f"profile ‘{profile.slug}’의 현재 판이 없습니다.")
+        raise AppError(code("AUTO", 3), f"profile ‘{profile.slug}’의 현재 버전이 없습니다.")
     return found
 
 
@@ -500,8 +500,8 @@ def _prepare(
             _miss(
                 "input",
                 "profile",
-                f"profile ‘{ask.profile}’이(가) 없거나 꺼져 있습니다(auto_profiles 로 켠 것을 "
-                "확인하십시오).",
+                f"profile ‘{ask.profile}’이(가) 없거나 꺼져 있습니다. auto_profiles의 목록을 "
+                "확인하십시오.",
             )
         )
         return None
@@ -513,10 +513,10 @@ def _prepare(
             _miss(
                 "project_key",
                 "project",
-                f"CompCore 사본에 과제 ‘{project}’(plm_task)가 없습니다. 구독 · 동기화를 "
-                "확인하십시오."
+                f"CompCore 사본에 과제 ‘{project}’(plm_task)가 없습니다. 구독과 동기화 "
+                "상태를 확인하십시오."
                 if project
-                else "과제 key 가 없습니다(subject.project 가 null).",
+                else "과제 key가 없습니다(subject.project가 null).",
             )
         )
         return None
@@ -526,8 +526,8 @@ def _prepare(
             _miss(
                 "input",
                 "work",
-                f"과제 ‘{project}’ 태그가 붙은 작업이 없습니다. 작업에 과제 태그를 "
-                "붙이십시오.",
+                f"과제 ‘{project}’ 태그가 있는 작업이 없습니다. 작업에 과제 태그를 "
+                "추가하십시오.",
             )
         )
         return None
@@ -538,8 +538,8 @@ def _prepare(
             _miss(
                 "human_input",
                 "work",
-                f"과제 ‘{project}’ 태그가 붙은 작업이 {len(works)}개입니다({names}{more}). "
-                "하나만 남기십시오.",
+                f"과제 ‘{project}’ 태그가 있는 작업이 {len(works)}개입니다({names}{more}). "
+                "작업 하나에만 태그를 남기십시오.",
             )
         )
         return None
@@ -586,7 +586,7 @@ def _prepare(
                     "human_input",
                     "material",
                     f"작업 ‘{work.name}’에 재료가 없는 파트가 있습니다: {', '.join(bare)}. "
-                    "재료를 붙이거나 해석 제외로 두십시오.",
+                    "재료를 지정하거나 해석에서 제외하십시오.",
                 )
             )
             return None
@@ -688,7 +688,7 @@ def submit(db: Session, service: User, ask: AutoSubmitIn) -> AutoSubmitOut:
     if not IDEM_KEY.match(ask.idem_key):
         raise AppError(
             code("AUTO", 6),
-            "idem_key 는 64자 소문자 16진수여야 합니다.",
+            "idem_key는 64자 소문자 16진수여야 합니다.",
             details=_reason("bad_request"),
         )
     found = doe.study_by_key(db, service, ask.idem_key)
@@ -702,7 +702,7 @@ def submit(db: Session, service: User, ask: AutoSubmitIn) -> AutoSubmitOut:
     if prepared is None:
         raise AppError(
             code("AUTO", 7),
-            "입력이 갖춰지지 않아 내지 않았습니다 — "
+            "입력이 부족하여 제출하지 않았습니다. "
             + " ".join(one.why[:160] for one in missing[:WHY_SHOWN]),
             status=409,
             details=_reason("not_ready", missing=[one.model_dump() for one in missing]),
@@ -816,7 +816,7 @@ def _detail(state: RunState, run: AutoRun) -> str | None:
     if state in ("failed", "cancelled"):
         return run.export_error or None
     if run.export_error:
-        return f"내보내기를 다시 시도하는 중입니다 — {run.export_error}"
+        return f"내보내기를 재시도하는 중입니다. 마지막 오류: {run.export_error}"
     return None
 
 
@@ -834,25 +834,63 @@ def status(db: Session, run_ref: str) -> AutoStatusOut:
     )
 
 
-#: 관리 화면이 한 번에 받는 자동 실행 수의 위.
-RUNS_SHOWN = 200
-
-
 def _text_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def list_runs(db: Session, *, limit: int = 50) -> list[AutoRunRowOut]:
-    """관리 화면의 자동 실행 — 최근 것부터. 읽기만 한다. 상태는 엔진이 받는 `auto_status` 와
-    **같은 셈**(`run_state` · `_detail`)이라 사람과 엔진이 다른 것을 보지 않는다."""
-    rows = db.execute(
+def _in_state(state: RunState) -> ColumnElement[bool]:
+    """`run_state` 를 WHERE 절로 — **같은 셈이어야 한다**(어긋나면 「실패」 로 거른 목록에 실행
+    중인 줄이 섞인다). 시험이 상태마다 둘을 견준다. `Job` 은 바깥 조인이다."""
+    ended = {"done": "exported", "failed": "failed", "cancelled": "cancelled"}
+    if state in ended:
+        return AutoRun.export_state == ended[state]
+    waiting = AutoRun.export_state.not_in(list(ended.values()))
+    queued = or_(Job.id.is_(None), Job.status == "queued")
+    return and_(waiting, queued if state == "queued" else not_(queued))
+
+
+def list_runs(
+    db: Session,
+    *,
+    limit: int,
+    offset: int = 0,
+    state: RunState | None = None,
+    query: str = "",
+) -> tuple[list[AutoRunRowOut], int]:
+    """관리 화면의 자동 실행 — 최근 것부터, (한 쪽, 전체 수). 읽기만 한다. 상태는 엔진이 받는
+    `auto_status` 와 **같은 셈**(`run_state` · `_detail`)이라 사람과 엔진이 다른 것을 보지
+    않는다.
+
+    `query` 는 다른 목록과 같은 규칙(`shared/search.py`)으로 실행 이름(작업 · profile) · 과제
+    key · profile id 를 본다."""
+    statement = (
         select(AutoRun, DoeStudy)
         .join(DoeStudy, DoeStudy.id == AutoRun.study_id)
-        .order_by(AutoRun.created_at.desc(), AutoRun.id.desc())
-        .limit(min(max(limit, 1), RUNS_SHOWN))
+        .outerjoin(Job, Job.id == DoeStudy.job_id)
+    )
+    if state is not None:
+        statement = statement.where(_in_state(state))
+    found = search.matches(
+        query,
+        columns=[DoeStudy.name, AutoRun.subject["project"].astext, AutoRun.profile_slug],
+    )
+    if found is not None:
+        statement = statement.where(found)
+    total = (
+        db.scalar(
+            select(func.count()).select_from(
+                statement.with_only_columns(AutoRun.id).subquery()
+            )
+        )
+        or 0
+    )
+    rows = db.execute(
+        statement.order_by(AutoRun.created_at.desc(), AutoRun.id.desc())
+        .limit(limit)
+        .offset(offset)
     ).all()
     if not rows:
-        return []
+        return [], total
     studies = [study.id for _, study in rows]
     counts: dict[tuple[uuid.UUID, str], int] = {
         (study_id, str(name)): int(how_many)
@@ -900,7 +938,7 @@ def list_runs(db: Session, *, limit: int = 50) -> list[AutoRunRowOut]:
                 shared_at=study.exported_at,
             )
         )
-    return out
+    return out, total
 
 
 # --- 저절로 내보내기(ADR 0016 의 6) ----------------------------------------------------
@@ -959,7 +997,7 @@ def _advance(db: Session, run: AutoRun, now: datetime) -> str:
         return _finish(db, run, "cancelled", job.error or "생성이 취소되었습니다.")
     if job.status == "failed":
         return _finish(
-            db, run, "failed", f"생성 실패: {job.error or '까닭을 남기지 않았습니다.'}"
+            db, run, "failed", f"생성 실패: {job.error or '원인이 기록되지 않았습니다.'}"
         )
     ok, failed = _point_counts(db, study)
     if ok == 0:
@@ -980,7 +1018,9 @@ def _advance(db: Session, run: AutoRun, now: datetime) -> str:
         if not isinstance(failure, AppError):
             logger.exception("자동 내보내기 중 예외 (스터디 %s)", run.study_id)
         if now - started >= EXPORT_GIVE_UP:
-            return _finish(db, run, "failed", f"30분 동안 내보내지 못했습니다 — {why}")
+            return _finish(
+                db, run, "failed", f"30분 동안 내보내지 못했습니다. 마지막 오류: {why}"
+            )
         run.export_error = why
         db.commit()
         return "waiting"

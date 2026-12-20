@@ -134,3 +134,10 @@ def test_Sobol_은_참조_구현과_같고_이어_뽑으면_이어진다() -> No
     )
     assert len(small.rows) == 8 and small.next_index > 8
     assert all(float(r["a"]) < 5 for r in small.rows)
+
+
+@pytest.mark.parametrize("bad", ["abc", None, ""])
+def test_값_목록의_숫자가_아닌_값은_이름을_짚어_거절한다(bad: object) -> None:
+    """`float()` 가 그대로 터지면 화면에 까닭 대신 서버 오류(500)가 간다."""
+    with pytest.raises(DoeError, match="‘두께’: 값 목록에 숫자가 아닌 값이 있습니다"):
+        parse_factors([{"name": "두께", "mode": "list", "values": [6, bad]}])

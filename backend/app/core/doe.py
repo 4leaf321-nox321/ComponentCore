@@ -181,7 +181,10 @@ def parse_factors(raw: list[dict[str, Any]], *, allow_fixed: bool = False) -> li
             out.append(_scale_factor(one, name))
         elif mode == "list":
             values = one.get("values") or []
-            numbers = tuple(snap(float(v), resolution) for v in values)
+            try:
+                numbers = tuple(snap(float(v), resolution) for v in values)
+            except (TypeError, ValueError) as failure:
+                raise DoeError(f"‘{name}’: 값 목록에 숫자가 아닌 값이 있습니다.") from failure
             if not numbers:
                 raise DoeError(f"‘{name}’: 값 목록이 비어 있습니다.")
             out.append(Factor(name=name, mode="list", values=numbers, resolution=resolution))

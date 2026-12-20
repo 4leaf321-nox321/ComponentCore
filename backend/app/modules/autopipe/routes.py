@@ -40,8 +40,10 @@ from app.modules.autopipe.schemas import (
     AutoStatusOut,
     AutoSubmitIn,
     AutoSubmitOut,
+    RunState,
 )
 from app.shared.auth import current_user, granted_scopes, require_system_admin
+from app.shared.pagination import Page, clamp_limit
 
 router = APIRouter(prefix="/auto", tags=["autopipe"])
 
@@ -113,14 +115,20 @@ def service_status(
     return services.service_status(db)
 
 
-@router.get("/admin/runs", response_model=list[AutoRunRowOut])
+@router.get("/admin/runs", response_model=Page[AutoRunRowOut])
 def list_runs(
-    limit: int = Query(default=50, ge=1, le=services.RUNS_SHOWN),
+    limit: int | None = Query(default=None, ge=1),
+    offset: int = Query(default=0, ge=0),
+    state: RunState | None = Query(default=None),
+    q: str = Query(default="", max_length=120),
     _admin: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
-) -> list[AutoRunRowOut]:
-    """자동 실행 — 최근 것부터. 상태는 엔진이 받는 `auto_status` 와 같은 셈이다."""
-    return services.list_runs(db, limit=limit)
+) -> Page[AutoRunRowOut]:
+    """자동 실행 — 최근 것부터. 상태는 엔진이 받는 `auto_status` 와 같은 셈이고, `state` 로
+    거른다. `q` 는 실행 이름 · 과제 key · profile id 를 본다."""
+    size = clamp_limit(limit)
+    items, total = services.list_runs(db, limit=size, offset=offset, state=state, query=q)
+    return Page(items=items, total=total, limit=size, offset=offset)
 
 
 @router.post("/admin/check", response_model=AutoCheckOut)

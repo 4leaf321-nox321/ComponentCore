@@ -166,7 +166,7 @@ def test_표지가_빠지면_다시_시도하고_30분이_지나면_failed(
     assert run.export_state == "waiting" and ".compcore-share" in run.export_error
     assert run.export_started_at is not None
     seen = _status(client, service_token, run_ref)
-    assert seen["state"] == "running" and "다시 시도" in seen["detail"]
+    assert seen["state"] == "running" and "재시도" in seen["detail"]
     # 마운트가 빠진 것으로 본다 — 폴더를 만들어 쓰지 않는다.
     assert list(share.iterdir()) == []
 

@@ -8840,7 +8840,7 @@
           "autopipe"
         ],
         "summary": "List Runs",
-        "description": "자동 실행 — 최근 것부터. 상태는 엔진이 받는 `auto_status` 와 같은 셈이다.",
+        "description": "자동 실행 — 최근 것부터. 상태는 엔진이 받는 `auto_status` 와 같은 셈이고, `state` 로\n거른다. `q` 는 실행 이름 · 과제 key · profile id 를 본다.",
         "operationId": "list_runs_api_auto_admin_runs_get",
         "parameters": [
           {
@@ -8848,11 +8848,61 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer",
-              "maximum": 200,
-              "minimum": 1,
-              "default": 50,
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "queued",
+                    "running",
+                    "done",
+                    "failed",
+                    "cancelled"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 120,
+              "default": "",
+              "title": "Q"
             }
           }
         ],
@@ -8862,11 +8912,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/AutoRunRowOut"
-                  },
-                  "title": "Response List Runs Api Auto Admin Runs Get"
+                  "$ref": "#/components/schemas/Page_AutoRunRowOut_"
                 }
               }
             }
@@ -43531,6 +43577,37 @@
           "offset"
         ],
         "title": "Page[AuditEntryOut]"
+      },
+      "Page_AutoRunRowOut_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AutoRunRowOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "Page[AutoRunRowOut]"
       },
       "Page_JigSummaryOut_": {
         "properties": {

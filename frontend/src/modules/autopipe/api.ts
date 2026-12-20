@@ -6,11 +6,13 @@
  * 릴리스 번들 빌드에 없다 — `notices/api.ts` 와 같은 까닭).
  */
 
+import type { Factor } from '@/modules/doe/api'
 import { api } from '@/shared/api/client'
+import type { Page } from '@/shared/api/types'
 
 /** profile 한 판의 내용 — DOE 생성에서 레시피 · 조건을 뺀 것. */
 export interface AutoProfileBody {
-  factors: Record<string, unknown>[]
+  factors: Factor[]
   method: 'factorial' | 'lhs' | 'sobol'
   samples: number
   seed: number
@@ -125,7 +127,13 @@ export const autopipeApi = {
     api.post<AutoProfile>(`/auto/admin/profiles/${encodeURIComponent(slug)}/enabled`, { enabled }),
   preview: (body: Partial<AutoProfileBody>) =>
     api.post<AutoProfilePreview>('/auto/admin/profiles/preview', body),
-  runs: () => api.get<AutoRunRow[]>('/auto/admin/runs'),
+  /** 최근 것부터 한 쪽 — `q` 는 실행 이름 · 과제 key · profile id. */
+  runs: (options: { offset: number; limit: number; state: AutoRunState | ''; q: string }) => {
+    const query = new URLSearchParams({ offset: String(options.offset), limit: String(options.limit) })
+    if (options.state) query.set('state', options.state)
+    if (options.q) query.set('q', options.q)
+    return api.get<Page<AutoRunRow>>(`/auto/admin/runs?${query}`)
+  },
   /** 실패한 자동 실행의 폴더를 **사람용으로** 다시 내보낸다 — DOE 의 「보내기」 그대로다. 엔진에는 실패로 남는다. */
   shareAgain: (runRef: string) => api.post<unknown>(`/doe/${encodeURIComponent(runRef)}/export`),
   /** 꺼진 profile 도 본다 — 켜기 전에 맞춰 보는 자리다. 아무것도 바꾸지 않는다. */

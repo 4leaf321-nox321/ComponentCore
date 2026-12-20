@@ -19,6 +19,8 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.modules.autopipe import services as autopipe
 from app.modules.autopipe.models import AutoRun
+from app.modules.doe.models import DoeStudy
+from app.shared.pagination import MAX_LIMIT
 from tests.api.conftest import Signed
 from tests.api.test_autopipe_check import (  # noqa: F401 — 픽스처를 이 모듈에서 쓴다
     BODY,
@@ -43,10 +45,15 @@ def no_leftover_runs(db: Session) -> None:
     db.commit()
 
 
-def _runs(client: TestClient, admin: Signed, **query: int) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = _ok(
+def _page(client: TestClient, admin: Signed, **query: int | str) -> dict[str, Any]:
+    page: dict[str, Any] = _ok(
         client.get("/api/auto/admin/runs", headers=admin.headers, params=query)
     )
+    return page
+
+
+def _runs(client: TestClient, admin: Signed, **query: int | str) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = _page(client, admin, **query)["items"]
     return rows
 
 
@@ -77,7 +84,7 @@ def test_자동_실행_목록은_엔진이_받는_상태와_같고_과제_작업
     assert row["detail"] is engine["detail"] is None
 
 
-def test_목록은_최근_것부터_limit_만큼(
+def test_목록은_최근_것부터_한_쪽씩(
     client: TestClient,
     db: Session,
     admin: Signed,
@@ -89,13 +96,67 @@ def test_목록은_최근_것부터_limit_만큼(
     newer, *_ = _submit(client, db, admin, member, service_token)
     rows = _runs(client, admin, limit=2)
     assert [one["run_ref"] for one in rows] == [newer, older]
-    assert [one["run_ref"] for one in _runs(client, admin, limit=1)] == [newer]
-    too_many = client.get(
-        "/api/auto/admin/runs",
-        headers=admin.headers,
-        params={"limit": autopipe.RUNS_SHOWN + 1},
+    first = _page(client, admin, limit=1)
+    assert [one["run_ref"] for one in first["items"]] == [newer]
+    second = _page(client, admin, limit=1, offset=1)
+    assert [one["run_ref"] for one in second["items"]] == [older]
+    assert (second["limit"], second["offset"]) == (1, 1)
+    assert first["total"] == second["total"] >= 2
+    # 다른 목록과 같이 상한은 서버가 강제한다.
+    assert _page(client, admin, limit=MAX_LIMIT + 1)["limit"] == MAX_LIMIT
+
+
+def test_상태로_거른_목록은_줄마다_보이는_상태와_같다(
+    client: TestClient,
+    db: Session,
+    admin: Signed,
+    member: Signed,
+    service_token: dict[str, str],  # noqa: F811
+    share: Path,  # noqa: F811
+) -> None:
+    """거르기는 SQL 이, 줄의 상태는 `run_state` 가 센다 — 둘이 어긋나면 안 된다."""
+    made = [_submit(client, db, admin, member, service_token)[0] for _ in range(5)]
+    for run_ref, values in zip(made, ("exported", "failed", "cancelled"), strict=False):
+        db.execute(
+            update(AutoRun)
+            .where(AutoRun.study_id == uuid.UUID(run_ref))
+            .values(export_state=values)
+        )
+    # 넷째는 다 만들고 내보내기를 기다리는 중(running), 다섯째는 아직 줄에도 없다(queued).
+    db.execute(update(DoeStudy).where(DoeStudy.id == uuid.UUID(made[4])).values(job_id=None))
+    db.commit()
+
+    everything = _runs(client, admin, limit=MAX_LIMIT)
+    shown = {one["run_ref"]: one["state"] for one in everything}
+    assert [shown[one] for one in made] == ["done", "failed", "cancelled", "running", "queued"]
+    for state in ("queued", "running", "done", "failed", "cancelled"):
+        page = _page(client, admin, state=state, limit=MAX_LIMIT)
+        assert {one["run_ref"] for one in page["items"]} == {
+            ref for ref, was in shown.items() if was == state
+        }
+        assert page["total"] == len(page["items"]) >= 1
+    wrong = client.get(
+        "/api/auto/admin/runs", headers=admin.headers, params={"state": "exported"}
     )
-    assert too_many.status_code == 422, too_many.text
+    assert wrong.status_code == 422, wrong.text
+
+
+def test_목록은_과제_key_와_이름_profile_로_찾는다(
+    client: TestClient,
+    db: Session,
+    admin: Signed,
+    member: Signed,
+    service_token: dict[str, str],  # noqa: F811
+    share: Path,  # noqa: F811
+) -> None:
+    run_ref, project, slug, _work_id = _submit(client, db, admin, member, service_token)
+    _submit(client, db, admin, member, service_token)
+    for query in (project, project.lower(), slug, f"브래킷 {project}"):
+        page = _page(client, admin, q=query)
+        assert [one["run_ref"] for one in page["items"]] == [run_ref], query
+        assert page["total"] == 1
+    assert _page(client, admin, q=project, state="failed")["total"] == 0
+    assert _page(client, admin, q="없는-과제")["items"] == []
 
 
 def test_내보내기를_포기한_실행은_까닭을_엔진과_같이_보인다(
@@ -110,13 +171,18 @@ def test_내보내기를_포기한_실행은_까닭을_엔진과_같이_보인�
     db.execute(
         update(AutoRun)
         .where(AutoRun.study_id == uuid.UUID(run_ref))
-        .values(export_state="failed", export_error="30분 동안 내보내지 못했습니다 — 막힘")
+        .values(
+            export_state="failed",
+            export_error="30분 동안 내보내지 못했습니다. 마지막 오류: 막힘",
+        )
     )
     db.commit()
     row = next(one for one in _runs(client, admin) if one["run_ref"] == run_ref)
     engine = _ok(client.get(f"/api/auto/runs/{run_ref}/status", headers=service_token))
     assert row["state"] == engine["state"] == "failed"
-    assert row["detail"] == engine["detail"] == "30분 동안 내보내지 못했습니다 — 막힘"
+    assert (
+        row["detail"] == engine["detail"] == "30분 동안 내보내지 못했습니다. 마지막 오류: 막힘"
+    )
 
 
 def test_서비스_계정_상태에_공유_폴더가_왜_안_되는지가_실린다(
@@ -281,7 +347,7 @@ def test_미리_보기는_서버_상한을_넘으면_저장은_되지만_막힐_
         client.post("/api/auto/admin/profiles/preview", headers=admin.headers, json=grid)
     )
     assert got["points"] == 330 > got["max_points"]
-    assert len(got["warnings"]) == 1 and "확인에서 막힙니다" in got["warnings"][0]
+    assert len(got["warnings"]) == 1 and "확인 단계에서 차단됩니다" in got["warnings"][0]
 
     many = _ok(
         client.post(
@@ -313,7 +379,10 @@ def test_실패한_실행을_사람용으로_다시_내보내도_엔진에는_�
     db.execute(
         update(AutoRun)
         .where(AutoRun.study_id == uuid.UUID(run_ref))
-        .values(export_state="failed", export_error="30분 동안 내보내지 못했습니다 — 막힘")
+        .values(
+            export_state="failed",
+            export_error="30분 동안 내보내지 못했습니다. 마지막 오류: 막힘",
+        )
     )
     db.commit()
     row = next(one for one in _runs(client, admin) if one["run_ref"] == run_ref)
