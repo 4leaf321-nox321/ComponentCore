@@ -369,6 +369,13 @@ for old, new in (
         ),
     )""",
     ),
+    # 원천 칸 변화(SP ADR 0061 `8207d65`, CompCore `datasources/drift.py`)도 실행 기록에 온다.
+    (
+        """    끝점을 못 찾아 **다음 동기화로 미룬 관계**는 `relations_waiting`. 시스템 관리자만.\"\"\"""",
+        """    끝점을 못 찾아 **다음 동기화로 미룬 관계**는 `relations_waiting`. **원천 칸 변화**(대응에
+    쓴 칸이 받은 행에 없음 · 원천에 새 칸)도 `errors` 에 한 줄씩 온다 — 거울 소스는 그때 적용을
+    멈춘다. 시스템 관리자만.\"\"\"""",
+    ),
 ):
     assert text.count(old) == 1, old[:60]
     text = text.replace(old, new)

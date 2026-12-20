@@ -2180,7 +2180,9 @@ async def datasource_runs(ctx: Context, slug: str) -> Any:
     """데이터 소스의 **최근 실행 기록** — 언제 · 누가(타이머) · 계획/적용 · 수(`counts`: 새로 ·
     고침 · 그대로 · 오류 · 바깥에서 사라져 「사용 안 함」 으로 돌린 것 `deprecated` · 관계는
     `relations_*`) · 오류 행. 「어젯밤 동기화가 왜 실패했나」 · 「얼마나 들어왔나」 는 여기서.
-    끝점을 못 찾아 **다음 동기화로 미룬 관계**는 `relations_waiting`. 시스템 관리자만."""
+    끝점을 못 찾아 **다음 동기화로 미룬 관계**는 `relations_waiting`. **원천 칸 변화**(대응에
+    쓴 칸이 받은 행에 없음 · 원천에 새 칸)도 `errors` 에 한 줄씩 온다 — 거울 소스는 그때 적용을
+    멈춘다. 시스템 관리자만."""
     return await _get(ctx, f"/api/datasources/{_seg(slug)}/runs")
 
 
