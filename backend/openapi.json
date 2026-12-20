@@ -14617,6 +14617,7 @@
           "ontology"
         ],
         "summary": "Create Property",
+        "description": "속성을 더한다. **예전에 지운 같은 키의 저장값**이 있으면 그 수와 경고를 함께 돌려주고,\n그 값이 새 정의의 종류에 안 맞으면 409 로 막는다(`revived`, SP ADR 0103 §5).",
         "operationId": "create_property_api_ontology_types__slug__properties_post",
         "parameters": [
           {
@@ -14645,7 +14646,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PropertyDefOut"
+                  "$ref": "#/components/schemas/PropertyCreatedOut"
                 }
               }
             }
@@ -46215,6 +46216,206 @@
         "type": "object",
         "title": "PromoteRequest",
         "description": "있는 코드표에 붙이거나(`target_type_slug`), 새로 만든다(`new_slug`·`new_label`)."
+      },
+      "PropertyCreatedOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "owner_kind": {
+            "type": "string",
+            "title": "Owner Kind"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Owner Id"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "data_type": {
+            "type": "string",
+            "title": "Data Type"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "help": {
+            "type": "string",
+            "title": "Help"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required"
+          },
+          "multi": {
+            "type": "boolean",
+            "title": "Multi"
+          },
+          "enum_options": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enum Options"
+          },
+          "ref_type_slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Type Slug"
+          },
+          "inverse_label": {
+            "type": "string",
+            "title": "Inverse Label",
+            "default": ""
+          },
+          "min_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Value"
+          },
+          "max_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Value"
+          },
+          "decimals": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decimals"
+          },
+          "pattern": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pattern"
+          },
+          "accept": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accept"
+          },
+          "default_value": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Value"
+          },
+          "unique": {
+            "type": "boolean",
+            "title": "Unique"
+          },
+          "section": {
+            "type": "string",
+            "title": "Section"
+          },
+          "sort_order": {
+            "type": "integer",
+            "title": "Sort Order"
+          },
+          "interface_slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interface Slug"
+          },
+          "revived": {
+            "type": "integer",
+            "title": "Revived",
+            "default": 0
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "owner_kind",
+          "owner_id",
+          "key",
+          "label",
+          "data_type",
+          "unit",
+          "help",
+          "required",
+          "multi",
+          "enum_options",
+          "ref_type_slug",
+          "min_value",
+          "max_value",
+          "decimals",
+          "pattern",
+          "default_value",
+          "unique",
+          "section",
+          "sort_order"
+        ],
+        "title": "PropertyCreatedOut",
+        "description": "새 속성 — 예전에 지운 같은 키의 저장값이 다시 보이면 그 수와 경고를 함께\n(`revived`)."
       },
       "PropertyDefOut": {
         "properties": {

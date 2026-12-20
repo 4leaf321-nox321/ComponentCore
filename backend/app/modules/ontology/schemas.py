@@ -77,6 +77,15 @@ class PropertyDefOut(BaseModel):
     거기서 수정한다. 타입의 속성에만 붙는다."""
 
 
+class PropertyCreatedOut(PropertyDefOut):
+    """새 속성 — 예전에 지운 같은 키의 저장값이 다시 보이면 그 수와 경고를 함께
+    (`revived`)."""
+
+    revived: int = 0
+    """다시 보이는 저장값이 남은 객체 수(삭제한 객체 포함, 상한 + 1 에서 멈춤)."""
+    warnings: list[str] = Field(default_factory=list)
+
+
 class PropertyDefWriteRequest(BaseModel):
     key: str
     label: str = Field(min_length=1, max_length=64)

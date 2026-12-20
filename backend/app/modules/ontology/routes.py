@@ -33,6 +33,7 @@ from app.modules.ontology import (
     managed,
     reset,
     retype,
+    revived,
     views,
 )
 from app.modules.ontology import (
@@ -86,6 +87,7 @@ from app.modules.ontology.schemas import (
     PromoteOptionOut,
     PromoteOut,
     PromoteRequest,
+    PropertyCreatedOut,
     PropertyDefOut,
     PropertyDefWriteRequest,
     PropertyUsage,
@@ -1802,13 +1804,15 @@ def _properties_of(db: Session, owner_id: uuid.UUID) -> list[PropertyDef]:
     )
 
 
-@router.post("/types/{slug}/properties", response_model=PropertyDefOut, status_code=201)
+@router.post("/types/{slug}/properties", response_model=PropertyCreatedOut, status_code=201)
 def create_property(
     slug: str,
     payload: PropertyDefWriteRequest,
     user: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
-) -> PropertyDef:
+) -> PropertyCreatedOut:
+    """속성을 더한다. **예전에 지운 같은 키의 저장값**이 있으면 그 수와 경고를 함께 돌려주고,
+    그 값이 새 정의의 종류에 안 맞으면 409 로 막는다(`revived`, SP ADR 0103 §5)."""
     owner = _type(db, slug)
     managed.require_definition_editable(owner)
     key = require_key(payload.key)
@@ -1850,6 +1854,14 @@ def create_property(
         sort_order=payload.sort_order,
     )
     _check_default(row)
+    # **예전에 지운 같은 키의 값** — 넣기 전에 센다(넣은 뒤면 그 행이 세션에 든다).
+    left = revived.leftover(db, owner, row)
+    if left is not None and left.misfits:
+        raise Conflict(
+            code("ONTOLOGY", 94),
+            revived.refusal(f"{slug}.{key}", row, left),
+            details={"revived": left.count, "misfits": left.misfits},
+        )
     db.add(row)
     db.flush()
     _audit(
@@ -1862,7 +1874,12 @@ def create_property(
     )
     db.commit()
     db.refresh(row)
-    return row
+    return PropertyCreatedOut.model_validate(row).model_copy(
+        update={
+            "revived": left.count if left is not None else 0,
+            "warnings": [revived.warning(f"{slug}.{key}", left)] if left is not None else [],
+        }
+    )
 
 
 @router.patch("/types/{slug}/properties/{key}", response_model=PropertyDefOut)

@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
 from app.modules.objects.models import ObjectInstance, ObjectRelation
-from app.modules.ontology import interfaces, managed, retype, views
+from app.modules.ontology import interfaces, managed, retype, revived, views
 from app.modules.ontology.models import (
     ACCEPTS,
     CARDINALITIES,
@@ -585,6 +585,11 @@ def plan(db: Session, payload: dict[str, Any], *, source: str = "") -> Plan:
                 via=todo.interface,
             )
         )
+        owner = types.get(todo.type_slug)
+        if todo.action == "create" and owner is not None and todo.shape is not None:
+            # 인터페이스를 따라 새로 생기는 칸도 — 예전에 지운 같은 키의 값이 살아난다.
+            label = (todo.defaults.label if todo.defaults is not None else "") or todo.key
+            _plan_revived(db, owner, todo.key, todo.shape.written(), label, out)
     out.warnings.extend(interfaces.risks(db, out.bindings))
 
     # **종류가 바뀌는 속성의 저장값** — 파일이 바꾼 것과 인터페이스를 따라 바뀌는 것을 함께
@@ -949,6 +954,29 @@ def _refuse_managed(
             )
 
 
+def _plan_revived(
+    db: Session,
+    owner: ObjectType,
+    key: str,
+    shape: dict[str, Any],
+    label: str,
+    out: Plan,
+) -> None:
+    """새로 만드는 타입 속성의 키에 **남은 저장값** — 있으면 경고, 새 정의에 안 맞으면 오류
+    (`revived`)."""
+    definition = PropertyDef(
+        owner_kind="type", owner_id=owner.id, key=key, label=label, **shape
+    )
+    found = revived.leftover(db, owner, definition)
+    if found is None:
+        return
+    name = f"{owner.slug}.{key}"
+    if found.misfits:
+        out.errors.append(revived.refusal(name, definition, found))
+    else:
+        out.warnings.append(revived.warning(name, found))
+
+
 def _plan_properties(
     db: Session,
     type_slug: str,
@@ -1006,6 +1034,10 @@ def _plan_properties(
 
         if found is None:
             out.changes.append(Change(kind_name, name, "create", owner_kind=owner_kind))
+            if isinstance(owner, ObjectType) and owner_kind == "type":
+                # **예전에 지운 같은 키의 값이 살아난다** — 세고, 새 정의에 맞는지 본다.
+                written = interfaces.shape_of(one).written()
+                _plan_revived(db, owner, key, written, str(one.get("label") or key), out)
             continue
 
         retyping = bool(one.get("data_type")) and one["data_type"] != found.data_type

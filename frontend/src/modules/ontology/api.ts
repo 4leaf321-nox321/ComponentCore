@@ -21,6 +21,12 @@ export type DataType =
   | 'object_ref'
   | 'file'
 
+/** 새 속성 — 예전에 삭제한 같은 키의 저장값이 다시 보이면 그 수와 경고(서버 `revived`). */
+export interface PropertyCreatedOut extends PropertyDef {
+  revived: number
+  warnings: string[]
+}
+
 export interface PropertyDef {
   id: string
   owner_kind: string
@@ -591,7 +597,7 @@ export const ontologyApi = {
 
   properties: (slug: string) => api.get<PropertyDef[]>(`/ontology/types/${slug}/properties`),
   createProperty: (slug: string, body: Record<string, unknown>) =>
-    api.post<PropertyDef>(`/ontology/types/${slug}/properties`, body),
+    api.post<PropertyCreatedOut>(`/ontology/types/${slug}/properties`, body),
   updateProperty: (slug: string, key: string, body: Record<string, unknown>) =>
     api.patch<PropertyDef>(`/ontology/types/${slug}/properties/${key}`, body),
   /** **삭제 전에 무엇이 사라지는지.** 확인 창이 이것을 읽어 말한다. */
