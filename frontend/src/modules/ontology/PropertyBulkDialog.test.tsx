@@ -12,7 +12,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ObjectType, PropertyDef } from '@/modules/ontology/api'
 
 const ontologyApi = vi.hoisted(() => ({ importSchema: vi.fn() }))
-vi.mock('@/modules/ontology/api', () => ({ ontologyApi }))
+vi.mock('@/modules/ontology/api', async (original) => {
+  const real = await original<typeof import('@/modules/ontology/api')>()
+  return { ...real, ontologyApi }
+})
 
 const TYPE = {
   slug: 'part',
@@ -22,6 +25,7 @@ const TYPE = {
 
 const PLAN = {
   applied: false,
+  fingerprint: 'fp-1',
   changes: [{ kind: 'property', slug: 'part.grade', action: 'create', fields: ['label'] }],
   warnings: [],
   errors: [],
@@ -80,7 +84,7 @@ describe('여러 속성 추가', () => {
     expect(screen.getByRole('button', { name: '적용' })).toBeDisabled()
   })
 
-  it('미리 본 뒤에만 적용하고, 적용하면 목록을 다시 읽는다', async () => {
+  it('미리 본 뒤에만 그 계획의 지문으로 적용하고, 적용하면 목록을 다시 읽는다', async () => {
     ontologyApi.importSchema
       .mockResolvedValueOnce(PLAN)
       .mockResolvedValueOnce({ ...PLAN, applied: true })
@@ -96,9 +100,39 @@ describe('여러 속성 추가', () => {
     await userEvent.click(apply)
 
     await waitFor(() =>
-      expect(ontologyApi.importSchema).toHaveBeenLastCalledWith(expect.anything(), false),
+      expect(ontologyApi.importSchema).toHaveBeenLastCalledWith(expect.anything(), false, 'fp-1'),
     )
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
     expect(screen.getByText('적용했습니다.')).toBeInTheDocument()
+  })
+
+  it('미리 본 뒤 계획이 바뀌어 거절되면 계획을 비워 다시 미리 보게 한다', async () => {
+    const { ApiError } = await import('@/shared/api/client')
+    ontologyApi.importSchema.mockResolvedValueOnce(PLAN).mockRejectedValueOnce(
+      new ApiError(409, {
+        error: { code: 'APP-ONTOLOGY-0095', message: '미리 본 뒤 정의나 객체가 바뀌었습니다.' },
+      }),
+    )
+    await mount()
+    screen.getByLabelText('1번 줄 key').focus()
+    await userEvent.paste('grade\t등급\ttext')
+    await userEvent.click(screen.getByRole('button', { name: /미리 보기/ }))
+    const apply = await screen.findByRole('button', { name: '적용' })
+    await waitFor(() => expect(apply).toBeEnabled())
+    await userEvent.click(apply)
+
+    expect(await screen.findByText(/미리 본 뒤 정의나 객체가 바뀌었습니다/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '적용' })).toBeDisabled()
+  })
+
+  it('미리 본 뒤 표를 고치면 다시 미리 봐야 적용할 수 있다', async () => {
+    ontologyApi.importSchema.mockResolvedValueOnce(PLAN)
+    await mount()
+    screen.getByLabelText('1번 줄 key').focus()
+    await userEvent.paste('grade\t등급\ttext')
+    await userEvent.click(screen.getByRole('button', { name: /미리 보기/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '적용' })).toBeEnabled())
+    await userEvent.type(screen.getByLabelText('1번 줄 key'), 's')
+    expect(screen.getByRole('button', { name: '적용' })).toBeDisabled()
   })
 })

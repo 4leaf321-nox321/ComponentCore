@@ -306,6 +306,69 @@ for old, new in (
         return alerts
     return {"alerts": alerts, "events": events}""",
     ),
+    # 정의 가져오기 · 스냅샷 복원은 **미리 본 그 계획만** 적용한다 — 계획의 `fingerprint` 를
+    # `expected_fingerprint` 로 돌려보내면 그 사이 계획이 바뀌었을 때 409(ONTOLOGY-0095, SP ADR
+    # 0103 §3 — CompCore 백엔드도 받는다).
+    (
+        """    schema: dict[str, Any],
+    apply: bool = False,
+) -> Any:
+    \"\"\"정의를 통째로 **한 트랜잭션으로** 적용한다.""",
+        """    schema: dict[str, Any],
+    apply: bool = False,
+    expected_fingerprint: str | None = None,
+) -> Any:
+    \"\"\"정의를 통째로 **한 트랜잭션으로** 적용한다.""",
+    ),
+    (
+        """    함께 말한다(대체 값은 사람이 화면의 「종류 변경」 에서 정한다).
+    자세한 것은 `get_guide("schema")`.\"\"\"
+    return await _post(
+        ctx,
+        "/api/ontology/import",
+        schema,
+        params={"dry_run": "false" if apply else "true"},
+    )""",
+        """    함께 말한다(대체 값은 사람이 화면의 「종류 변경」 에서 정한다).
+    자세한 것은 `get_guide("schema")`.
+
+    적용(`apply=True`)할 때는 **사람에게 보인 계획의 `fingerprint` 를 `expected_fingerprint`
+    로** 넘긴다. 그 사이 다른 가져오기 · 화면 수정이 계획을 바꿨으면 아무것도 안 바꾸고
+    409(ONTOLOGY-0095)다 — 다시 미리 보고 새 계획을 사람에게 보인 뒤 적용한다.\"\"\"
+    params = {"dry_run": "false" if apply else "true"}
+    if apply and expected_fingerprint:
+        params["expected_fingerprint"] = expected_fingerprint
+    return await _post(ctx, "/api/ontology/import", schema, params=params)""",
+    ),
+    (
+        """async def ontology_restore(
+    ctx: Context, snapshot_id: str | None = None, apply: bool = False
+) -> Any:""",
+        """async def ontology_restore(
+    ctx: Context,
+    snapshot_id: str | None = None,
+    apply: bool = False,
+    expected_fingerprint: str | None = None,
+) -> Any:""",
+    ),
+    (
+        """    직전도 스냅샷으로 남는다. 객체는 스냅샷에 없다.\"\"\"""",
+        """    직전도 스냅샷으로 남는다. 객체는 스냅샷에 없다. 적용할 때는 미리 본 계획의
+    `fingerprint` 를 `expected_fingerprint` 로 넘긴다(다르면 409 ONTOLOGY-0095).\"\"\"""",
+    ),
+    (
+        """        None,
+        params={"dry_run": "false" if apply else "true"},
+    )""",
+        """        None,
+        params={"dry_run": "false" if apply else "true"}
+        | (
+            {"expected_fingerprint": expected_fingerprint}
+            if apply and expected_fingerprint
+            else {}
+        ),
+    )""",
+    ),
 ):
     assert text.count(old) == 1, old[:60]
     text = text.replace(old, new)

@@ -7,7 +7,7 @@
 
 import { jobsApi } from '@/modules/tasks/api'
 import type { Job } from '@/modules/tasks/api'
-import { api, downloadFile } from '@/shared/api/client'
+import { ApiError, api, downloadFile } from '@/shared/api/client'
 
 export type DataType =
   | 'text'
@@ -362,6 +362,8 @@ export interface ImportChange {
 
 export interface ImportPlan {
   applied: boolean
+  /** 계획의 지문 — 적용에 돌려보내면 미리 본 그 계획대로만 적용한다(서버 `planmark`). */
+  fingerprint?: string
   changes: ImportChange[]
   /** **적용은 되지만 조용히 무언가를 잃는 것.** 사람이 읽고 판단할 자리다. */
   warnings: string[]
@@ -678,8 +680,15 @@ export const ontologyApi = {
     }),
 
   /** **기본이 미리 보기다.** 적용은 의도를 적어야 일어난다. */
-  importSchema: (body: unknown, dryRun: boolean) =>
-    api.post<ImportPlan>(`/ontology/import?dry_run=${dryRun ? 'true' : 'false'}`, body),
+  /** 적용(`dryRun=false`)에 미리 본 계획의 `fingerprint` 를 주면 그 계획대로만 적용한다 —
+   *  그 사이 계획이 바뀌었으면 409(`planChanged`). */
+  importSchema: (body: unknown, dryRun: boolean, expectedFingerprint?: string) => {
+    const expected =
+      !dryRun && expectedFingerprint
+        ? `&expected_fingerprint=${encodeURIComponent(expectedFingerprint)}`
+        : ''
+    return api.post<ImportPlan>(`/ontology/import?dry_run=${dryRun}${expected}`, body)
+  },
   /** CSV·JSON 데이터 파일에서 타입 정의를 추론 — 아무것도 안 바꾼다. */
   infer: (file: File) => {
     const form = new FormData()
@@ -698,4 +707,9 @@ export const ontologyApi = {
    */
   reset: (body: { apply: boolean; confirm?: string }) =>
     api.post<ResetPlan>('/ontology/reset', body),
+}
+
+/** 미리 본 뒤 정의 · 객체가 바뀌어 적용하지 않았다(ONTOLOGY-0095) — 다시 미리 봐야 한다. */
+export function planChanged(caught: unknown): boolean {
+  return caught instanceof ApiError && caught.code.endsWith('ONTOLOGY-0095')
 }

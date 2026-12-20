@@ -16,7 +16,7 @@
 import { useState } from 'react'
 import { Loader2 } from 'lucide-react'
 
-import { ontologyApi } from '@/modules/ontology/api'
+import { ontologyApi, planChanged } from '@/modules/ontology/api'
 import type { DataType, ImportPlan, ObjectType, PropertyDef } from '@/modules/ontology/api'
 import { DATA_TYPE_LABELS } from '@/modules/ontology/PropertyEditDialog'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
@@ -127,10 +127,12 @@ export function PropertyBulkDialog({
     setBusy(true)
     setError(null)
     try {
-      const result = await ontologyApi.importSchema(schema(), !apply)
+      // 적용은 미리 본 그 계획대로만 — 그 사이 바뀌었으면 서버가 거절한다(ONTOLOGY-0095).
+      const result = await ontologyApi.importSchema(schema(), !apply, plan?.fingerprint)
       setPlan(result)
       if (result.applied) onChanged()
     } catch (caught) {
+      if (planChanged(caught)) setPlan(null)
       setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
     } finally {
       setBusy(false)
@@ -157,7 +159,15 @@ export function PropertyBulkDialog({
 
           {error && <ErrorNotice error={error} />}
 
-          <PasteGrid columns={COLUMNS} rows={rows} onRows={setRows} />
+          <PasteGrid
+            columns={COLUMNS}
+            rows={rows}
+            onRows={(next) => {
+              setRows(next)
+              // 고친 표는 미리 본 계획이 아니다 — 다시 미리 봐야 적용할 수 있다.
+              setPlan(null)
+            }}
+          />
 
           {plan && (
             <div className="space-y-2">

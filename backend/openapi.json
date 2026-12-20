@@ -15470,7 +15470,7 @@
           "ontology"
         ],
         "summary": "Import Schema",
-        "description": "정의를 통째로 받아 **한 트랜잭션으로** 적용한다.\n\n**기본이 `dry_run=true` 인 이유**: 기계가 부르는 자리이고, 실수가 기계 속도로\n반영되면 그 아래 쌓인 것이 전부 흔들린다. 적용은 **의도를 적어야** 일어난다.\n\n**더하고 고치기만 한다.** 「스키마에 없으니 지운다」 로 만들면 부분 스키마를\n한 번 보낸 날 그 타입의 객체가 통째로 갈 곳을 잃는다.",
+        "description": "정의를 통째로 받아 **한 트랜잭션으로** 적용한다.\n\n**기본이 `dry_run=true` 인 이유**: 기계가 부르는 자리이고, 실수가 기계 속도로\n반영되면 그 아래 쌓인 것이 전부 흔들린다. 적용은 **의도를 적어야** 일어난다.\n\n**더하고 고치기만 한다.** 「스키마에 없으니 지운다」 로 만들면 부분 스키마를\n한 번 보낸 날 그 타입의 객체가 통째로 갈 곳을 잃는다.\n\n적용(`dry_run=false`)에 미리 보기의 `fingerprint` 를 `expected_fingerprint` 로 주면 사람이\n읽은 그 계획대로만 적용한다. 그 사이 다른 가져오기 · 화면 수정 · 동기화가 계획을 바꿨으면\nONTOLOGY-95 이고 아무것도 안 바뀐다(SP ADR 0103 §3).",
         "operationId": "import_schema_api_ontology_import_post",
         "parameters": [
           {
@@ -15484,6 +15484,25 @@
               "title": "Dry Run"
             },
             "description": "적용하지 않고 계획만 본다"
+          },
+          {
+            "name": "expected_fingerprint",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "미리 본 계획의 `fingerprint` — 주면 지금 계획이 그것과 같을 때만 적용한다(다르면 ONTOLOGY-95). 안 주면 지금 계획대로",
+              "title": "Expected Fingerprint"
+            },
+            "description": "미리 본 계획의 `fingerprint` — 주면 지금 계획이 그것과 같을 때만 적용한다(다르면 ONTOLOGY-95). 안 주면 지금 계획대로"
           }
         ],
         "requestBody": {
@@ -15671,7 +15690,7 @@
           "ontology"
         ],
         "summary": "Restore Snapshot",
-        "description": "그때의 정의를 다시 덮어씌운다.\n\n**그 뒤에 새로 만든 것은 안 지운다.** 지우면 그 사이에 쌓인 객체가 통째로 갈\n곳을 잃는다 — 되돌리기가 그것까지 하면 되돌리기 자체가 위험해진다.\n\n`dry_run` 은 가져오기의 미리 보기와 같은 계획이다(기계가 되돌리기 전에 사람에게 보일\n자리). 기본이 적용인 것은 화면이 확인 창을 거친 뒤에 부르기 때문이다.",
+        "description": "그때의 정의를 다시 덮어씌운다.\n\n**그 뒤에 새로 만든 것은 안 지운다.** 지우면 그 사이에 쌓인 객체가 통째로 갈\n곳을 잃는다 — 되돌리기가 그것까지 하면 되돌리기 자체가 위험해진다.\n\n`dry_run` 은 가져오기의 미리 보기와 같은 계획이다(기계가 되돌리기 전에 사람에게 보일\n자리). 기본이 적용인 것은 화면이 확인 창을 거친 뒤에 부르기 때문이다. 미리 본 계획의\n`fingerprint` 를 `expected_fingerprint` 로 주면 그 계획대로만 되돌린다(ONTOLOGY-95).",
         "operationId": "restore_snapshot_api_ontology_snapshots__snapshot_id__restore_post",
         "parameters": [
           {
@@ -15695,6 +15714,25 @@
               "title": "Dry Run"
             },
             "description": "되돌리지 않고 계획만 본다 — 무엇이 바뀌고 무엇을 잃는지"
+          },
+          {
+            "name": "expected_fingerprint",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "미리 본 계획(`dry_run=true`)의 `fingerprint` — 주면 지금 계획이 그것과 같을 때만 되돌린다(다르면 ONTOLOGY-95). 안 주면 지금 계획대로",
+              "title": "Expected Fingerprint"
+            },
+            "description": "미리 본 계획(`dry_run=true`)의 `fingerprint` — 주면 지금 계획이 그것과 같을 때만 되돌린다(다르면 ONTOLOGY-95). 안 주면 지금 계획대로"
           }
         ],
         "responses": {
@@ -58550,6 +58588,11 @@
           "applied": {
             "type": "boolean",
             "title": "Applied"
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint",
+            "default": ""
           },
           "changes": {
             "items": {

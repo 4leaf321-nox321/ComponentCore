@@ -137,3 +137,24 @@ def test_객체를_고칠_때_읽은_때를_함께_보내고_바꿀_것이_없�
     seen = _serve(lambda _r: httpx.Response(200, json={}))
     got = asyncio.run(ontology.object_update(_ctx(), "part", "o1", base_updated_at=stamp))
     assert seen == [] and got["message"] == "바꿀 것이 없었습니다"
+
+
+def test_정의_가져오기와_복원은_적용할_때만_미리_본_지문을_싣는다() -> None:
+    """`expected_fingerprint` — 그 사이 계획이 바뀌었으면 서버가 409(ONTOLOGY-0095, SP ADR
+    0103 §3). 미리 보기에는 싣지 않는다(서버도 보지 않는다)."""
+    seen = _serve(lambda _r: httpx.Response(200, json={"applied": False}))
+    ctx = _ctx()
+    asyncio.run(ontology.ontology_import(ctx, {"types": []}, expected_fingerprint="fp"))
+    assert dict(seen[-1].url.params) == {"dry_run": "true"}
+    asyncio.run(
+        ontology.ontology_import(ctx, {"types": []}, apply=True, expected_fingerprint="fp")
+    )
+    assert dict(seen[-1].url.params) == {"dry_run": "false", "expected_fingerprint": "fp"}
+    asyncio.run(ontology.ontology_import(ctx, {"types": []}, apply=True))
+    assert dict(seen[-1].url.params) == {"dry_run": "false"}
+
+    asyncio.run(ontology.ontology_restore(ctx, "s1", expected_fingerprint="fp"))
+    assert dict(seen[-1].url.params) == {"dry_run": "true"}
+    asyncio.run(ontology.ontology_restore(ctx, "s1", apply=True, expected_fingerprint="fp"))
+    assert seen[-1].url.path == "/api/ontology/snapshots/s1/restore"
+    assert dict(seen[-1].url.params) == {"dry_run": "false", "expected_fingerprint": "fp"}

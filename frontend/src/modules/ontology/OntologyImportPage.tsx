@@ -62,7 +62,8 @@ export default function OntologyImportPage() {
     setBusy(true)
     try {
       const body = JSON.parse(text)
-      const got = await ontologyApi.importSchema(body, dryRun)
+      // 적용은 미리 본 그 계획대로만 — 그 사이 바뀌었으면 서버가 거절한다(ONTOLOGY-0095).
+      const got = await ontologyApi.importSchema(body, dryRun, plan?.fingerprint)
       setPlan(got)
       if (got.applied) {
         reload()
@@ -109,6 +110,7 @@ export default function OntologyImportPage() {
       relation_types: schema.relation_types.map(({ id: _id, managed_by: _m, ...rest }) => rest),
     }
     setText(JSON.stringify(body, null, 2))
+    setPlan(null)
   }
 
   const changed = (plan?.changes ?? []).filter((one) => one.action !== 'unchanged')
@@ -169,7 +171,11 @@ export default function OntologyImportPage() {
           value={text}
           placeholder={'{\n  "types": [\n    { "slug": "part", "label": "부품" }\n  ]\n}'}
           className="font-mono text-xs"
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => {
+            setText(event.target.value)
+            // 고친 내용은 미리 본 계획이 아니다 — 다시 미리 봐야 적용할 수 있다.
+            setPlan(null)
+          }}
         />
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={() => run(true)} disabled={busy || !text.trim()}>

@@ -31,6 +31,7 @@ from app.modules.ontology import (
     interfaces,
     linking,
     managed,
+    planmark,
     reset,
     retype,
     revived,
@@ -2945,10 +2946,17 @@ def _snapshot(db: Session, user: User, *, reason: str) -> OntologySnapshot:
 
 
 def _plan_out(
-    prepared: importer.Plan, *, applied: bool, snapshot_id: uuid.UUID | None
+    prepared: importer.Plan,
+    *,
+    applied: bool,
+    snapshot_id: uuid.UUID | None,
+    mark: str | None = None,
 ) -> ImportPlanOut:
+    """응답 모양 — `mark` 는 계획의 지문(안 주면 `prepared` 로 센다). 지문을 센 뒤에 경고를
+    더한 계획(스냅샷 복원의 옛 모양 알림)은 그 전에 센 것을 준다."""
     return ImportPlanOut(
         applied=applied,
+        fingerprint=mark if mark is not None else planmark.fingerprint(prepared),
         changes=[
             ChangeOut(kind=c.kind, slug=c.slug, action=c.action, fields=c.fields, via=c.via)
             for c in prepared.changes
@@ -3042,6 +3050,12 @@ def build_from_inferred(
 def import_schema(
     payload: dict[str, Any],
     dry_run: bool = Query(default=True, description="적용하지 않고 계획만 본다"),
+    expected_fingerprint: str | None = Query(
+        default=None,
+        max_length=128,
+        description="미리 본 계획의 `fingerprint` — 주면 지금 계획이 그것과 같을 때만 적용한다"
+        "(다르면 ONTOLOGY-95). 안 주면 지금 계획대로",
+    ),
     user: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
 ) -> ImportPlanOut:
@@ -3052,6 +3066,10 @@ def import_schema(
 
     **더하고 고치기만 한다.** 「스키마에 없으니 지운다」 로 만들면 부분 스키마를
     한 번 보낸 날 그 타입의 객체가 통째로 갈 곳을 잃는다.
+
+    적용(`dry_run=false`)에 미리 보기의 `fingerprint` 를 `expected_fingerprint` 로 주면 사람이
+    읽은 그 계획대로만 적용한다. 그 사이 다른 가져오기 · 화면 수정 · 동기화가 계획을 바꿨으면
+    ONTOLOGY-95 이고 아무것도 안 바뀐다(SP ADR 0103 §3).
     """
     # **적용 직전의 모습을 남긴다.** 감사 로그는 누가 뭘 했는지는 알려 주지만
     # 되돌려 주지는 않는다. 적용은 **한 번만** 한다 — 예전에는 한 번 적용해 오류를 보고
@@ -3060,12 +3078,20 @@ def import_schema(
     snapshot = None if dry_run else _snapshot(db, user, reason="가져오기")
     try:
         prepared = (
-            importer.plan(db, payload) if dry_run else importer.apply(db, payload, actor=user)
+            importer.plan(db, payload)
+            if dry_run
+            else importer.apply(
+                db, payload, actor=user, before_apply=planmark.guard(expected_fingerprint)
+            )
         )
     except ValueError as caught:
         # **모르는 항목은 거절한다.** 조용히 무시하면 보낸 쪽은 적용된 줄 안다.
         db.rollback()
         raise Conflict(code("ONTOLOGY", 70), str(caught)) from None
+    except AppError:
+        # 미리 본 것과 다르다(95) — 남긴 스냅샷도 함께 되돌린다.
+        db.rollback()
+        raise
 
     if snapshot is None or prepared.errors:
         # 오류가 하나라도 있으면 **아무것도 안 바꾼다**(남긴 스냅샷도 함께 되돌린다).
@@ -3212,6 +3238,12 @@ def restore_snapshot(
     dry_run: bool = Query(
         default=False, description="되돌리지 않고 계획만 본다 — 무엇이 바뀌고 무엇을 잃는지"
     ),
+    expected_fingerprint: str | None = Query(
+        default=None,
+        max_length=128,
+        description="미리 본 계획(`dry_run=true`)의 `fingerprint` — 주면 지금 계획이 그것과 "
+        "같을 때만 되돌린다(다르면 ONTOLOGY-95). 안 주면 지금 계획대로",
+    ),
     user: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
 ) -> ImportPlanOut:
@@ -3221,7 +3253,8 @@ def restore_snapshot(
     곳을 잃는다 — 되돌리기가 그것까지 하면 되돌리기 자체가 위험해진다.
 
     `dry_run` 은 가져오기의 미리 보기와 같은 계획이다(기계가 되돌리기 전에 사람에게 보일
-    자리). 기본이 적용인 것은 화면이 확인 창을 거친 뒤에 부르기 때문이다.
+    자리). 기본이 적용인 것은 화면이 확인 창을 거친 뒤에 부르기 때문이다. 미리 본 계획의
+    `fingerprint` 를 `expected_fingerprint` 로 주면 그 계획대로만 되돌린다(ONTOLOGY-95).
     """
     row = db.get(OntologySnapshot, snapshot_id)
     if row is None:
@@ -3235,22 +3268,36 @@ def restore_snapshot(
         except ValueError as caught:
             db.rollback()
             raise Conflict(code("ONTOLOGY", 70), str(caught)) from None
+        # 지문은 옛 모양 알림(`notes`)을 더하기 전에 센다 — 적용이 세는 계획에는 그
+        # 알림이 없다.
+        mark = planmark.fingerprint(planned)
         planned.warnings.extend(notes)
         db.rollback()
-        return _plan_out(planned, applied=False, snapshot_id=None)
+        return _plan_out(planned, applied=False, snapshot_id=None, mark=mark)
 
     # 되돌리기 **직전**도 남긴다 — 되돌린 것을 되돌릴 수 있어야 한다.
     before = _snapshot(db, user, reason=f"복원 직전 ({row.taken_at:%Y-%m-%d %H:%M})")
     try:
         # 누가 되돌렸는지가 값 변환의 이력에도 남는다(종류가 바뀐 뒤의 복원은 값도 변환한다).
-        prepared = importer.apply(db, schema, actor=user, reason="스냅샷 복원")
+        prepared = importer.apply(
+            db,
+            schema,
+            actor=user,
+            reason="스냅샷 복원",
+            before_apply=planmark.guard(expected_fingerprint),
+        )
     except ValueError as caught:
         db.rollback()
         raise Conflict(code("ONTOLOGY", 70), str(caught)) from None
+    except AppError:
+        # 미리 본 것과 다르다(95) — 남긴 스냅샷도 함께 되돌린다.
+        db.rollback()
+        raise
+    mark = planmark.fingerprint(prepared)
     prepared.warnings.extend(notes)
     if prepared.errors:
         db.rollback()
-        return _plan_out(prepared, applied=False, snapshot_id=None)
+        return _plan_out(prepared, applied=False, snapshot_id=None, mark=mark)
 
     _audit(
         db,
@@ -3261,4 +3308,4 @@ def restore_snapshot(
         label=f"{row.taken_at:%Y-%m-%d %H:%M} 로 되돌림",
     )
     db.commit()
-    return _plan_out(prepared, applied=True, snapshot_id=before.id)
+    return _plan_out(prepared, applied=True, snapshot_id=before.id, mark=mark)

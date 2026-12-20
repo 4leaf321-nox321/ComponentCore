@@ -524,6 +524,7 @@ async def ontology_import(
     ctx: Context,
     schema: dict[str, Any],
     apply: bool = False,
+    expected_fingerprint: str | None = None,
 ) -> Any:
     """정의를 통째로 **한 트랜잭션으로** 적용한다.
 
@@ -536,13 +537,15 @@ async def ontology_import(
     같은 키가 있으면 `errors` 가 무엇이 다른지 말한다(짐작으로 맞추지 말고 사람에게 보인다).
     속성의 `data_type` 을 바꾸면 저장된 값도 변환된다 — 변환할 수 없는 값은 `errors` 가 값과
     함께 말한다(대체 값은 사람이 화면의 「종류 변경」 에서 정한다).
-    자세한 것은 `get_guide("schema")`."""
-    return await _post(
-        ctx,
-        "/api/ontology/import",
-        schema,
-        params={"dry_run": "false" if apply else "true"},
-    )
+    자세한 것은 `get_guide("schema")`.
+
+    적용(`apply=True`)할 때는 **사람에게 보인 계획의 `fingerprint` 를 `expected_fingerprint`
+    로** 넘긴다. 그 사이 다른 가져오기 · 화면 수정이 계획을 바꿨으면 아무것도 안 바꾸고
+    409(ONTOLOGY-0095)다 — 다시 미리 보고 새 계획을 사람에게 보인 뒤 적용한다."""
+    params = {"dry_run": "false" if apply else "true"}
+    if apply and expected_fingerprint:
+        params["expected_fingerprint"] = expected_fingerprint
+    return await _post(ctx, "/api/ontology/import", schema, params=params)
 
 
 @tool()
@@ -802,7 +805,10 @@ async def ontology_promote(
 
 @tool()
 async def ontology_restore(
-    ctx: Context, snapshot_id: str | None = None, apply: bool = False
+    ctx: Context,
+    snapshot_id: str | None = None,
+    apply: bool = False,
+    expected_fingerprint: str | None = None,
 ) -> Any:
     """정의를 **그때의 모습으로 되돌린다**(스냅샷). `snapshot_id` 를 비우면 되돌릴 수
     있는 스냅샷 목록(최근 50개 — 언제 · 누가 · 왜)이 온다. 가져오기 · 종류 변경 · 승격 ·
@@ -810,7 +816,8 @@ async def ontology_restore(
 
     `apply=False`(기본)면 계획(가져오기의 미리 보기와 같은 모양). **그 뒤에 새로 만든
     정의는 안 지운다.** 종류가 바뀐 뒤의 복원은 저장값도 다시 변환한다. 되돌리기
-    직전도 스냅샷으로 남는다. 객체는 스냅샷에 없다."""
+    직전도 스냅샷으로 남는다. 객체는 스냅샷에 없다. 적용할 때는 미리 본 계획의
+    `fingerprint` 를 `expected_fingerprint` 로 넘긴다(다르면 409 ONTOLOGY-0095)."""
     if snapshot_id is None:
         listed = await _get(ctx, "/api/ontology/snapshots")
         return {"snapshots": listed} if isinstance(listed, list) else listed
@@ -818,7 +825,12 @@ async def ontology_restore(
         ctx,
         f"/api/ontology/snapshots/{_seg(snapshot_id)}/restore",
         None,
-        params={"dry_run": "false" if apply else "true"},
+        params={"dry_run": "false" if apply else "true"}
+        | (
+            {"expected_fingerprint": expected_fingerprint}
+            if apply and expected_fingerprint
+            else {}
+        ),
     )
 
 

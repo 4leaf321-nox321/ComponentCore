@@ -38,7 +38,7 @@ from app.modules.bundles.schemas import BatchOut, BundleIn, BundleOut
 from app.modules.objects import bulk
 from app.modules.objects.schemas import ImportPlanOut as RowsPlanOut
 from app.modules.objects.schemas import ImportRowOut
-from app.modules.ontology import importer
+from app.modules.ontology import importer, planmark
 from app.modules.ontology.models import ObjectType
 from app.modules.ontology.schemas import ChangeOut
 from app.modules.ontology.schemas import ImportPlanOut as SchemaPlanOut
@@ -465,6 +465,11 @@ def fingerprint(outcome: Outcome) -> str:
         ],
         "errors": outcome.errors,
     }
+    # **정의가 잃는 값의 수**도 견준다 — 「비울 값 1건」 을 읽고 고른 적용이 「1만 2천 건」 을
+    # 비우는 계획에 통하면 안 된다(SP ADR 0103 §3). 그런 경고가 없으면 지문은 예전과 같다.
+    lost = planmark.losses_in(outcome.ontology.warnings if outcome.ontology else [])
+    if lost:
+        body["ontology_losses"] = lost
     raw = json.dumps(body, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 

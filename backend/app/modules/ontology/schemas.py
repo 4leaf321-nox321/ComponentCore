@@ -501,6 +501,9 @@ class ImportPlanOut(BaseModel):
 
     applied: bool
     """실제로 적용했나. `dry_run` 이면 거짓."""
+    fingerprint: str = ""
+    """계획의 지문 — 적용할 때 `expected_fingerprint` 로 돌려보내면 그 계획대로만 적용한다
+    (`planmark`)."""
     changes: list[ChangeOut]
     warnings: list[str]
     """**적용은 되지만 조용히 무언가를 잃는 것.** 사람이 읽고 판단할 자리다."""

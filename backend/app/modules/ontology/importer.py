@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -1362,8 +1363,12 @@ def apply(
     source: str = "",
     actor: User | None = None,
     reason: str = "정의 가져오기",
+    before_apply: Callable[[Plan], None] | None = None,
 ) -> Plan:
     """**한 트랜잭션으로** 적용한다. 부르는 쪽이 커밋한다.
+
+    `before_apply` 는 쓰기 전에 센 계획을 받는다 — 미리 본 계획과 다르면 거기서 거절한다
+    (`planmark.guard`).
 
     중간에 실패하면 반쯤 만들어진 온톨로지가 남지 않는다 — 그것이 이 함수가
     존재하는 이유다.
@@ -1374,6 +1379,8 @@ def apply(
     prepared = plan(db, payload, source=source)
     if prepared.errors:
         return prepared
+    if before_apply is not None:
+        before_apply(prepared)
 
     for index, one in enumerate(payload.get("groups") or []):
         slug = one["slug"]

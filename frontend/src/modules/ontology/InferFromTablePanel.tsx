@@ -15,7 +15,7 @@ import { FileUp, Play, Table2 } from 'lucide-react'
 
 import { objectApi } from '@/modules/objects/api'
 import type { ImportPlan as RowsPlan } from '@/modules/objects/api'
-import { ontologyApi } from '@/modules/ontology/api'
+import { ontologyApi, planChanged } from '@/modules/ontology/api'
 import type {
   DataType,
   ImportPlan,
@@ -212,7 +212,12 @@ export function InferFromTablePanel({ groups, types, interfaces, onChanged }: Pr
         columns,
         raw_rows: result.raw_rows,
       })
-      const applied = await ontologyApi.importSchema(built.schema, false)
+      // 미리 본 그 계획대로만 — 그 사이 바뀌었으면 서버가 거절한다(ONTOLOGY-0095).
+      const applied = await ontologyApi.importSchema(
+        built.schema,
+        false,
+        schemaPlan?.fingerprint,
+      )
       setSchemaPlan(applied)
       if (!applied.applied) return
       onChanged()
@@ -223,6 +228,8 @@ export function InferFromTablePanel({ groups, types, interfaces, onChanged }: Pr
         }),
       )
     } catch (caught) {
+      // 미리 본 뒤 바뀌었다 — 계획을 비워 다시 「계획」 을 누르게 한다.
+      if (planChanged(caught)) setSchemaPlan(null)
       setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
     } finally {
       setBusy(false)
