@@ -140,6 +140,8 @@ export interface DoeStudySummary {
 }
 
 export interface DoeStudy extends DoeStudySummary {
+  /** 자동 파이프라인이 건 DOE — 다시 만들기 · 점 더하기를 받지 않는다. 보내기 · 복제는 된다. */
+  auto?: boolean
   /** 「내 것으로 복제」 의 원본 — 같은 설계점 · 조건이다. 지워졌으면 null. */
   cloned_from_id?: string | null
   cloned_from_name?: string

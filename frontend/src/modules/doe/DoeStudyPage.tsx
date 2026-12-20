@@ -81,6 +81,11 @@ export default function DoeStudyPage() {
           에서 복제한 DOE입니다. 설계점 번호와 값이 원본과 같습니다.
         </p>
       )}
+      {s.auto && (
+        <p role="note" className="bg-muted/40 mb-3 rounded-md border p-3 text-sm">
+          자동 파이프라인이 만든 DOE입니다. 엔진에 보고한 결과가 달라지지 않도록 재생성과 설계점 추가는 할 수 없습니다. 이어서 작업하려면 ‘복제’를 사용하십시오.
+        </p>
+      )}
       {!editable && (
         <p role="note" className="bg-muted/40 mb-3 rounded-md border p-3 text-sm">
           {s.owner_name}의 DOE입니다. 조회만 가능합니다. 이어서 작업하려면 ‘내 것으로 복제’를 클릭하십시오. 같은 설계점과 해석 조건으로 내 DOE가 생성되며, 원본은 변경되지 않습니다.

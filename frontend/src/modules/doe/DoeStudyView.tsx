@@ -58,6 +58,8 @@ export function DoeStudyView({
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<ApiError | Error | null>(null)
   const [rerunning, setRerunning] = useState(false)
+  /** 설계점을 바꾸는 단추(재생성 · 이어서 생성 · 설계점 추가) — 자동 파이프라인이 건 DOE 는 받지 않는다. */
+  const reshapable = editable && !study.auto
   const [hiding, setHiding] = useState(false)
   /** 점 더하기 패널 — 첫 결과를 보고 관심 구간을 좁혀 더 뽑는다. */
   const [extending, setExtending] = useState(false)
@@ -157,12 +159,19 @@ export function DoeStudyView({
           <RefreshCw className="size-4 shrink-0 text-amber-700 dark:text-amber-400" />
           <div className="min-w-0">
             <p className="text-xs font-medium">서버 보관 폴더에 설계점 파일이 없습니다.</p>
-            <p className="text-muted-foreground text-xs">보관 기한이 지나 정리되었거나 폴더가 옮겨졌을 수 있습니다. 설정(레시피, 인자, 시드, 조건)은 보존되어 있습니다. ‘재생성’을 클릭하면 동일한 설계점이 다시 생성됩니다.</p>
+            <p className="text-muted-foreground text-xs">
+              보관 기한이 지나 정리되었거나 폴더가 옮겨졌을 수 있습니다. 설정(레시피, 인자, 시드, 조건)은 보존되어 있습니다.{' '}
+              {reshapable
+                ? '‘재생성’을 클릭하면 동일한 설계점이 다시 생성됩니다.'
+                : '자동 파이프라인이 만든 DOE는 재생성할 수 없습니다. ‘복제’하면 동일한 설계점으로 내 DOE가 생성됩니다.'}
+            </p>
           </div>
-          <Button size="sm" className="ml-auto" disabled={rerunning || running} onClick={() => void again('all')}>
-            <RefreshCw className="size-3.5" />
-            {rerunning ? '요청 중…' : '재생성'}
-          </Button>
+          {reshapable && (
+            <Button size="sm" className="ml-auto" disabled={rerunning || running} onClick={() => void again('all')}>
+              <RefreshCw className="size-3.5" />
+              {rerunning ? '요청 중…' : '재생성'}
+            </Button>
+          )}
         </div>
       )}
 
@@ -248,20 +257,20 @@ export function DoeStudyView({
           {warned > 0 && <span className="text-amber-700 dark:text-amber-400">, 점검 경고 {warned}</span>}
         </span>
         {/* 멈춘 DOE — 만든 점은 남아 있고, 남은 점은 같은 값으로 이어 만든다. */}
-        {editable && finished && job?.status === 'cancelled' && pending > 0 && (
+        {reshapable && finished && job?.status === 'cancelled' && pending > 0 && (
           <Button size="sm" disabled={rerunning} onClick={() => void again('failed')}>
             <RefreshCw className="size-3.5" />
             남은 설계점 {pending}개 이어서 생성
           </Button>
         )}
         {/* 실패한 점만 한 번 더. 범위를 고쳐 다시 돌리는 것이 아니라 **같은 값으로** 다시 해 보는 것이다. */}
-        {editable && finished && study.failed > 0 && (
+        {reshapable && finished && study.failed > 0 && (
           <Button size="sm" variant="outline" disabled={rerunning || running} onClick={() => void again('failed')}>
             <RefreshCw className="size-3.5" />
             실패한 설계점 {study.failed}개 재생성
           </Button>
         )}
-        {editable && finished && (
+        {reshapable && finished && (
           <Button size="sm" variant="outline" disabled={rerunning || running} onClick={() => setExtending(!extending)} aria-expanded={extending}>
             <Plus className="size-3.5" />
             설계점 추가

@@ -164,3 +164,20 @@ test('누가 만들었고 누가 돌렸는지, 누가 보는지 말한다', asyn
   fireEvent.click(screen.getByRole('button', { name: /전체 공개/ }))
   await waitFor(() => expect(seen).toContain('POST /api/doe/s1/visibility?value=private'))
 })
+
+test("자동 파이프라인이 건 DOE 는 설계점을 바꾸는 단추를 감추고, 보내기는 둔다", async () => {
+  mockFetch([])
+  render(
+    <MemoryRouter>
+      <DoeStudyView
+        study={study({ auto: true, local_ready: false, failed: 1, done: 1 })}
+        onReload={vi.fn()}
+      />
+    </MemoryRouter>,
+  )
+  expect(await screen.findByText(/서버 보관 폴더에 설계점 파일이 없습니다/)).toBeInTheDocument()
+  expect(screen.getByText(/자동 파이프라인이 만든 DOE는 재생성할 수 없습니다/)).toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: /재생성/ })).toBeNull()
+  expect(screen.queryByRole("button", { name: /설계점 추가/ })).toBeNull()
+  expect(screen.getByRole("button", { name: /보내기/ })).toBeInTheDocument()
+})

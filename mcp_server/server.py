@@ -1526,6 +1526,7 @@ async def doe_rerun(ctx: Context, study_id: str, only: str = "all") -> Any:
 
     **같은 재료로 같은 것이 나온다**(레시피 · 인자 · 시드 · 조건이 스냅샷으로 박혀 있다).
     범위를 고쳐 다시 돌리는 것은 이것이 아니다 — 그건 `doe_create` 로 새 스터디다.
+    자동 파이프라인이 건 DOE 는 받지 않는다(409, DOE-32) — 이어 하려면 `doe_clone`.
 
     작업을 걸고 **바로** 돌아온다. 끝났는지는 `doe_points` 의 `job` 으로 본다."""
     if only not in ("all", "failed"):
@@ -1565,7 +1566,8 @@ async def doe_extend(
     스터디의 제약식이 그대로 걸리고, 이미 있는 점과 값이 같은 줄은 뺀다(`skipped`). 재시도할
     생각이면 `idempotency_key` 를 줘라 — 같은 열쇠의 묶음이 있으면 더하지 않는다. `dry_run`
     이면 세기만 한다. 공유 폴더로 이미 내보냈으면 끝난 뒤 `doe_export` 를 다시 불러야 해석이
-    새 점을 본다."""
+    새 점을 본다. 자동 파이프라인이 건 DOE 는 받지 않는다(409, DOE-32) — `doe_clone` 으로
+    내 것을 만들어 더한다."""
     got = await _post(
         ctx,
         f"/api/doe/{_seg(study_id)}/extend",

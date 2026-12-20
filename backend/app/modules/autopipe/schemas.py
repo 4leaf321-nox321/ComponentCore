@@ -239,3 +239,7 @@ class AutoRunRowOut(BaseModel):
     points_failed: int
     created_at: datetime
     exported_at: datetime | None
+    """저절로 내보낸 때 — 이때 엔진에 `done` 이 갔다."""
+    shared_at: datetime | None
+    """공유 폴더에 마지막으로 놓인 때(사람의 「보내기」 까지). 실패한 실행을 사람용으로 다시
+    내보내도 엔진에는 실패로 남는다 — 엔진은 끝 상태를 다시 묻지 않는다."""

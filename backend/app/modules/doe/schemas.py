@@ -179,6 +179,9 @@ class StudySummaryOut(BaseModel):
 
 
 class StudyOut(StudySummaryOut):
+    auto: bool = False
+    """자동 파이프라인이 건 DOE — 다시 만들기 · 점 더하기를 받지 않는다(엔진에 보고한 결과가
+    바뀐다). 보내기 · 복제는 된다."""
     cloned_from_id: uuid.UUID | None = None
     """「내 것으로 복제」 의 원본 DOE. 지워졌으면 None."""
     cloned_from_name: str = ""

@@ -1576,7 +1576,9 @@ def extend_study(
     - 이미 있는 점과 값이 같은 줄은 빼고(`skipped`) 센다 — 격자를 좁히면 끝 값이 겹친다.
     - `idempotency_key` 가 같은 묶음이 이미 있으면 **더하지 않고** 그것을 돌려준다(기계의
       재시도).
-    - `dry_run` 이면 세기만 한다(화면의 미리보기)."""
+    - `dry_run` 이면 세기만 한다(화면의 미리보기).
+    - 자동 파이프라인이 건 DOE 는 더하지 않는다(`require_not_auto`)."""
+    require_not_auto(study, "설계점을 추가할")
     job = db.get(Job, study.job_id) if study.job_id else None
     if job is not None and job.status in ("queued", "running"):
         raise AppError(
@@ -1707,6 +1709,22 @@ def extend_study(
     return study, summary
 
 
+def require_not_auto(study: DoeStudy, doing: str) -> None:
+    """자동 파이프라인이 건 DOE 는 **설계점을 바꾸지 않는다**(ADR 0016 의 7).
+
+    엔진은 끝 상태(`done` · `failed` · `cancelled`)를 받으면 그 실행을 다시 묻지 않는다 —
+    그 뒤에 점을 다시 만들거나 더하면 엔진의 원장과 이 스터디가 영영 어긋난다. 도는 중에
+    바꾸면 엔진이 받을 결과가 사람 손을 탄다. 이어 하려면 내 것으로 복제한다(복제본은 자동
+    실행 표시를 옮기지 않는다)."""
+    if (study.source_meta or {}).get("auto"):
+        raise AppError(
+            code("DOE", 32),
+            f"자동 파이프라인이 만든 DOE는 {doing} 수 없습니다. 엔진에 보고한 결과가 달라지기 "
+            "때문입니다. 이어서 작업하려면 ‘내 것으로 복제’를 사용하십시오.",
+            status=409,
+        )
+
+
 def rerun_study(
     db: Session, study: DoeStudy, *, requester: User, only: str = "all"
 ) -> DoeStudy:
@@ -1720,6 +1738,7 @@ def rerun_study(
     `only="failed"` 는 실패한 점만 — 범위를 고쳐 다시 돌리는 게 아니라(그건 새 스터디다),
     같은 값으로 한 번 더 해 보는 것이다. 파일이 사라진 점은 `ok` 였어도 다시 만든다.
     """
+    require_not_auto(study, "다시 생성할")
     if only not in ("all", "failed"):
         raise AppError(code("DOE", 16), "only는 all 또는 failed여야 합니다.")
     job = db.get(Job, study.job_id) if study.job_id else None

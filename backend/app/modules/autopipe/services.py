@@ -897,6 +897,7 @@ def list_runs(db: Session, *, limit: int = 50) -> list[AutoRunRowOut]:
                 points_failed=counts.get((study.id, "failed"), 0),
                 created_at=run.created_at,
                 exported_at=run.exported_at,
+                shared_at=study.exported_at,
             )
         )
     return out

@@ -28614,6 +28614,18 @@
               }
             ],
             "title": "Exported At"
+          },
+          "shared_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shared At"
           }
         },
         "type": "object",
@@ -28632,7 +28644,8 @@
           "points_done",
           "points_failed",
           "created_at",
-          "exported_at"
+          "exported_at",
+          "shared_at"
         ],
         "title": "AutoRunRowOut",
         "description": "관리 화면의 자동 실행 한 줄 — 엔진이 받는 `auto_status` 와 같은 상태에 사람이 볼\n것(과제 · 작업 · 점 수)을 더한다."
@@ -53511,6 +53524,11 @@
             "type": "string",
             "title": "Visibility",
             "default": "read"
+          },
+          "auto": {
+            "type": "boolean",
+            "title": "Auto",
+            "default": false
           },
           "cloned_from_id": {
             "anyOf": [

@@ -241,7 +241,7 @@ function Runs() {
       {rows.data && rows.data.length > 0 && (
         <ul className="divide-y rounded-md border">
           {rows.data.map((row) => (
-            <RunItem key={row.run_ref} row={row} />
+            <RunItem key={row.run_ref} row={row} onChanged={() => rows.reload()} />
           ))}
         </ul>
       )}
@@ -249,8 +249,11 @@ function Runs() {
   )
 }
 
-function RunItem({ row }: { row: AutoRunRow }) {
+function RunItem({ row, onChanged }: { row: AutoRunRow; onChanged: () => void }) {
+  const [sharing, setSharing] = useState(false)
   const subject = [row.project, row.revision].filter(Boolean).join(' · ')
+  // 설계점을 하나라도 만든 실패만 — 내보낼 것이 있어야 사람이 쓴다.
+  const canShare = row.state === 'failed' && row.points_done > 0
   return (
     <li className="space-y-1 p-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -259,6 +262,11 @@ function RunItem({ row }: { row: AutoRunRow }) {
         </Link>
         <span className={`text-xs ${STATE_CLASS[row.state]}`}>{STATE_TEXT[row.state]}</span>
         <span className="text-muted-foreground ml-auto text-xs">{shownDateTime(row.created_at)}</span>
+        {canShare && (
+          <Button size="sm" variant="outline" onClick={() => setSharing(true)}>
+            다시 내보내기
+          </Button>
+        )}
       </div>
       <div className="text-muted-foreground flex flex-wrap gap-x-3 text-xs">
         <span>과제 {subject || '—'}</span>
@@ -274,7 +282,69 @@ function RunItem({ row }: { row: AutoRunRow }) {
           {row.detail}
         </p>
       )}
+      {row.state === 'failed' && row.shared_at && (
+        <p className="text-muted-foreground text-xs">
+          사람용으로 내보냄 {shownDateTime(row.shared_at)} — 엔진에는 실패로 남습니다.
+        </p>
+      )}
+      {sharing && (
+        <ShareAgainDialog
+          row={row}
+          onClose={() => setSharing(false)}
+          onDone={() => {
+            setSharing(false)
+            onChanged()
+          }}
+        />
+      )}
     </li>
+  )
+}
+
+/**
+ * 실패한 자동 실행을 사람용으로 다시 내보낸다. 엔진은 끝 상태를 받으면 그 실행을 다시 묻지 않고,
+ * 다시 돌릴 때는 새 실행으로 오므로 상태는 실패로 둔다(ADR 0016 의 7).
+ */
+function ShareAgainDialog({ row, onClose, onDone }: { row: AutoRunRow; onClose: () => void; onDone: () => void }) {
+  const [error, setError] = useState<Error | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  async function share() {
+    setError(null)
+    setBusy(true)
+    try {
+      await autopipeApi.shareAgain(row.run_ref)
+      onDone()
+    } catch (caught) {
+      setError(errorOf(caught))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>다시 내보내기 — {row.name}</DialogTitle>
+          <DialogDescription>
+            만든 설계점 {row.points_done}개를 공유 폴더로 다시 내보냅니다. 사람이 해석에 쓸 수 있습니다.
+          </DialogDescription>
+        </DialogHeader>
+        <p className="text-sm">
+          엔진에는 실패로 남습니다. 엔진에서 다시 돌리려면 포털에서 규칙의 새 판을 저장하고 ‘지금 실행’ 하십시오.
+        </p>
+        {error && <ErrorNotice error={error} />}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            취소
+          </Button>
+          <Button onClick={share} disabled={busy}>
+            내보내기
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 

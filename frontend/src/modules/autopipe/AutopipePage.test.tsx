@@ -233,3 +233,32 @@ test('profile 수정 — 미리 보기로 설계점 수 · 지금 판과 같은�
   expect(await within(dialog).findByText(/설계점 330개가 서버 상한 200개를 넘습니다/)).toBeInTheDocument()
   expect(within(dialog).queryByText(/지금 판과 같습니다/)).toBeNull()
 })
+
+test('실패한 자동 실행 — 사람용으로 다시 내보내고, 엔진에는 실패로 남는다고 말한다', async () => {
+  const exported: string[] = []
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input)
+    if (init?.method === 'POST' && url.endsWith('/doe/r1/export')) {
+      exported.push(url)
+      return json({ id: 'r1' })
+    }
+    if (url.endsWith('/auto/admin/service')) {
+      return json({ email: 'svc@example.local', account: 'active', service_identity: true, share_problem: null })
+    }
+    if (url.endsWith('/auto/admin/profiles')) return json([PROFILE])
+    if (url.endsWith('/auto/admin/runs')) {
+      return json([exported.length ? { ...RUN, shared_at: '2026-12-20T01:00:00Z' } : { ...RUN, shared_at: null }])
+    }
+    return json({ error: { code: 'X', message: '없음' } }, 500)
+  })
+  page()
+  const runs = await screen.findByRole('region', { name: '자동 실행' })
+  fireEvent.click(await within(runs).findByRole('button', { name: '다시 내보내기' }))
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByText(/엔진에는 실패로 남습니다/)).toBeInTheDocument()
+  expect(within(dialog).getByText(/만든 설계점 2개/)).toBeInTheDocument()
+  fireEvent.click(within(dialog).getByRole('button', { name: '내보내기' }))
+  await waitFor(() => expect(exported).toHaveLength(1))
+  expect(await within(runs).findByText(/사람용으로 내보냄 .* 엔진에는 실패로 남습니다/)).toBeInTheDocument()
+  expect(within(runs).getByText('실패')).toBeInTheDocument()
+})

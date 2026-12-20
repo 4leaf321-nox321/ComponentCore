@@ -71,7 +71,10 @@ export interface AutoRunRow {
   points_done: number
   points_failed: number
   created_at: string
+  /** 저절로 내보낸 때 — 이때 엔진에 `done` 이 갔다. */
   exported_at: string | null
+  /** 공유 폴더에 마지막으로 놓인 때(사람의 보내기까지). 실패한 실행을 다시 내보내도 엔진에는 실패로 남는다. */
+  shared_at?: string | null
 }
 
 /** 계약의 `missing[].kind`. */
@@ -123,6 +126,8 @@ export const autopipeApi = {
   preview: (body: Partial<AutoProfileBody>) =>
     api.post<AutoProfilePreview>('/auto/admin/profiles/preview', body),
   runs: () => api.get<AutoRunRow[]>('/auto/admin/runs'),
+  /** 실패한 자동 실행의 폴더를 **사람용으로** 다시 내보낸다 — DOE 의 「보내기」 그대로다. 엔진에는 실패로 남는다. */
+  shareAgain: (runRef: string) => api.post<unknown>(`/doe/${encodeURIComponent(runRef)}/export`),
   /** 꺼진 profile 도 본다 — 켜기 전에 맞춰 보는 자리다. 아무것도 바꾸지 않는다. */
   check: (project: string, profile: string) =>
     api.post<AutoCheck>('/auto/admin/check', { project, profile }),

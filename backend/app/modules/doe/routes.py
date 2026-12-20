@@ -85,6 +85,7 @@ def _out(db: Session, study: DoeStudy) -> StudyOut:
     origin = db.get(DoeStudy, study.cloned_from_id) if study.cloned_from_id else None
     return StudyOut(
         **_summary(db, study).model_dump(),
+        auto=bool((study.source_meta or {}).get("auto")),
         cloned_from_id=origin.id if origin else None,
         cloned_from_name=origin.name if origin else "",
         recipe=study.recipe,

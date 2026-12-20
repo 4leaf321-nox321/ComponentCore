@@ -296,3 +296,65 @@ def test_미리_보기는_서버_상한을_넘으면_저장은_되지만_막힐_
 def test_미리_보기도_시스템_관리자만(client: TestClient, member: Signed) -> None:
     denied = client.post("/api/auto/admin/profiles/preview", headers=member.headers, json=BODY)
     assert denied.status_code == 403, denied.text
+
+
+def test_실패한_실행을_사람용으로_다시_내보내도_엔진에는_실패로_남는다(
+    client: TestClient,
+    db: Session,
+    admin: Signed,
+    member: Signed,
+    service_token: dict[str, str],  # noqa: F811
+    share: Path,  # noqa: F811
+) -> None:
+    """엔진은 끝 상태를 받으면 그 run_ref 를 다시 묻지 않고, 다시 돌릴 때는 새 키로 온다(포털
+    엔진, SimEngBay 오케스트레이터 확인 2026-12-20). 그래서 상태는 그대로 두고 폴더만
+    놓는다."""
+    run_ref, *_ = _submit(client, db, admin, member, service_token)
+    db.execute(
+        update(AutoRun)
+        .where(AutoRun.study_id == uuid.UUID(run_ref))
+        .values(export_state="failed", export_error="30분 동안 내보내지 못했습니다 — 막힘")
+    )
+    db.commit()
+    row = next(one for one in _runs(client, admin) if one["run_ref"] == run_ref)
+    assert row["shared_at"] is None
+
+    _ok(client.post(f"/api/doe/{run_ref}/export", headers=admin.headers))
+    row = next(one for one in _runs(client, admin) if one["run_ref"] == run_ref)
+    engine = _ok(client.get(f"/api/auto/runs/{run_ref}/status", headers=service_token))
+    assert row["state"] == engine["state"] == "failed"
+    assert row["export_state"] == "failed" and row["exported_at"] is None
+    assert row["shared_at"]
+    late = client.get(f"/api/auto/runs/{run_ref}/result", headers=service_token)
+    assert late.status_code == 409 and late.json()["error"]["details"]["state"] == "failed"
+
+
+def test_자동_실행의_DOE_는_다시_만들거나_점을_더하지_않는다(
+    client: TestClient,
+    db: Session,
+    admin: Signed,
+    member: Signed,
+    service_token: dict[str, str],  # noqa: F811
+    share: Path,  # noqa: F811
+) -> None:
+    run_ref, *_ = _submit(client, db, admin, member, service_token)
+    assert autopipe.export_waiting(db) == {"exported": 1}
+    assert _ok(client.get(f"/api/doe/{run_ref}", headers=admin.headers))["auto"] is True
+    for asked in (
+        client.post(f"/api/doe/{run_ref}/rerun", headers=admin.headers),
+        client.post(
+            f"/api/doe/{run_ref}/extend",
+            headers=admin.headers,
+            json={"method": "lhs", "samples": 2},
+        ),
+    ):
+        assert asked.status_code == 409, asked.text
+        assert asked.json()["error"]["code"].endswith("DOE-0032")
+    out = _ok(client.get(f"/api/auto/runs/{run_ref}/result", headers=service_token))
+    assert [one["value"] for one in out["metrics"]] == [2, 2, 0]
+
+    # 복제본은 자동 실행 표시를 옮기지 않는다 — 사람이 이어 하는 길이다.
+    clone = _ok(client.post(f"/api/doe/{run_ref}/clone", headers=admin.headers, json={}))
+    assert clone["id"] != run_ref and clone["auto"] is False
+    again = client.post(f"/api/doe/{clone['id']}/rerun", headers=admin.headers)
+    assert again.status_code == 200, again.text
