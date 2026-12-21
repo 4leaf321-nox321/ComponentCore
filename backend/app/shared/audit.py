@@ -63,6 +63,17 @@ ACCOUNT_TOKEN_REVOKED = "account.token_revoked"
 LOGIN_THROTTLED = "auth.login_throttled"
 """같은 계정의 실패가 문턱을 넘어 응답을 늦추기 시작했다. 실패마다 남기면 넘치므로
 문턱을 넘는 순간 한 번만."""
+WORKSPACE_CREATED = "workspace.created"
+"""부서를 만들었다 — 화면 · 붙여 넣어 추가가 같은 이름이다. 만든 사람이 첫 관리자로
+들어간다."""
+WORKSPACE_UPDATED = "workspace.updated"
+"""부서의 이름 · 설명 · 활성 · 공개 설정 중 바뀐 것(SP ADR 0123 B3)."""
+WORKSPACE_MEMBER_ADDED = "workspace.member_added"
+WORKSPACE_MEMBER_ROLE_CHANGED = "workspace.member_role_changed"
+WORKSPACE_MEMBER_REMOVED = "workspace.member_removed"
+"""구성원 · 역할 — 대상은 그 사람, 부서는 `workspace_id`, changes 에 부서 slug 와 역할의
+앞 · 뒤. 관리자 역할은 그 부서 자료를 고치는 권한이라 「누가 언제 주고 거뒀나」 가 남아야
+한다(SP ADR 0123 B3)."""
 WORKSPACE_DELETED = "workspace.deleted"
 WORKSPACE_MOVED = "workspace.moved"
 """조직 개편 — 상위 부서나 형제 순서가 바뀌었다. **자료는 하나도 안 움직인다.**"""
