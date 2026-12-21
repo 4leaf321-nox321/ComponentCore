@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, true
 from sqlalchemy.orm import Session
 
 from app.modules.objects.models import ObjectInstance, ObjectLink, ObjectRelation
@@ -82,13 +82,27 @@ def require_end_types_allowed(
 
 
 def require_cardinality(
-    db: Session, kind: RelationType, src_id: uuid.UUID, dst_id: uuid.UUID
+    db: Session,
+    kind: RelationType,
+    src_id: uuid.UUID,
+    dst_id: uuid.UUID,
+    *,
+    skip: uuid.UUID | None = None,
+    skip_link: uuid.UUID | None = None,
 ) -> None:
     """개수 제약을 지키는가.
 
     **없으면 「한 부품의 공급사는 하나」 가 조용히 여럿이 된다.** 그 상태는
     화면에서 「왜 둘이 뜨지」 로만 드러나고, 그때는 어느 쪽이 맞는지 모른다.
+
+    `skip` 은 옮기는 관계(`object_relations`) 자신, `skip_link` 는 옮기는 원 표 선
+    (`object_links`) 자신이다 — 병합이 진 쪽의 선을 이긴 쪽으로 옮길 때, 그 선은 아직 진 쪽에
+    걸려 있어 바뀌지 않는 끝(상대 객체 · 부서 · 계정)에서 세어졌다. 안 빼던 때는 그 끝이
+    하나만인 종류의 선을 다른 선이 없는데도 「하나만」 에 걸린 것으로 보고 버렸다(SP ADR 0123
+    N4).
     """
+    mine = ObjectRelation.id != skip if skip is not None else true()
+    mine_link = ObjectLink.id != skip_link if skip_link is not None else true()
     src_limited = kind.cardinality in ("one_to_one", "many_to_one")
     dst_limited = kind.cardinality in ("one_to_one", "one_to_many")
 
@@ -99,10 +113,11 @@ def require_cardinality(
             select(ObjectRelation.id).where(
                 ObjectRelation.relation == kind.slug,
                 ObjectRelation.src_object_id == src_id,
+                mine,
             )
         ) or db.scalar(
             select(ObjectLink.id).where(
-                ObjectLink.relation == kind.slug, ObjectLink.src_id == src_id
+                ObjectLink.relation == kind.slug, ObjectLink.src_id == src_id, mine_link
             )
         )
         if existing is not None:
@@ -116,10 +131,11 @@ def require_cardinality(
             select(ObjectRelation.id).where(
                 ObjectRelation.relation == kind.slug,
                 ObjectRelation.dst_object_id == dst_id,
+                mine,
             )
         ) or db.scalar(
             select(ObjectLink.id).where(
-                ObjectLink.relation == kind.slug, ObjectLink.dst_id == dst_id
+                ObjectLink.relation == kind.slug, ObjectLink.dst_id == dst_id, mine_link
             )
         )
         if existing is not None:

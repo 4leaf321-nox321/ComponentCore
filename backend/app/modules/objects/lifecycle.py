@@ -535,9 +535,10 @@ def merge_into(
         # 거절당할 선을 합치기가 몰래 만들면 그 선은 아무도 설명 못 한다. 안 서면 버린다.
         kind = kinds.get(edge.relation)
         if kind is not None:
-            # 이 선은 아직 지는 쪽에 걸려 있어 이긴 쪽 기준의 개수·순환 검사에 안 세어진다.
+            # 이 선은 아직 지는 쪽에 걸려 있다 — 바뀌지 않는 끝에서 그 선 자신이 세어지지
+            # 않게 빼고 센다(`skip`, SP ADR 0123 N4).
             try:
-                rel.require_cardinality(db, kind, src, dst)
+                rel.require_cardinality(db, kind, src, dst, skip=edge.id)
                 rel.require_no_cycle(db, kind, src, dst)
             except AppError:
                 db.delete(edge)
@@ -559,7 +560,9 @@ def merge_into(
             continue
         if kind is not None:
             try:
-                rel.require_cardinality(db, kind, src_id, dst_id)
+                # 그 선 자신은 빼고 센다(`skip_link`) — 아직 진 쪽에 걸려 있어, 안 빼면
+                # 바뀌지 않는 원 표 끝에서 세어져 부서 쪽이 하나만인 종류의 선을 버렸다.
+                rel.require_cardinality(db, kind, src_id, dst_id, skip_link=link.id)
             except AppError:
                 db.delete(link)
                 dropped_edges += 1
