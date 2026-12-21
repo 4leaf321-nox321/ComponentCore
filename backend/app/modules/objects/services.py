@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
@@ -42,7 +43,12 @@ from app.modules.objects.models import (
     SavedView,
 )
 from app.modules.ontology.models import ObjectType, PropertyDef
-from app.modules.ontology.services import InvalidValue, object_ref_ids
+from app.modules.ontology.services import (
+    InvalidValue,
+    merge_properties,
+    object_ref_ids,
+    validate_properties,
+)
 from app.modules.workspaces.models import Workspace
 from app.shared import audit, extensions
 from app.shared.errors import Conflict, code
@@ -111,6 +117,54 @@ def stored_text(value: Any) -> str:
     if isinstance(value, str):
         return value
     return json.dumps(value, ensure_ascii=False)
+
+
+def leftover_properties(
+    defs: Iterable[PropertyDef], values: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """저장값 가운데 **지금 정의에 없는 키**의 것 — 지운 속성의 값(정의를 지워도 값은 남긴다,
+    SP ADR 0103 §5)이나 타입 옮기기가 실어 온 옛 값. 화면에는 안 보이고, 같은 키로 정의를
+    되살리면 돌아온다."""
+    known = {one.key for one in defs}
+    return {key: value for key, value in (values or {}).items() if key not in known}
+
+
+def patched_properties(
+    defs: list[PropertyDef], current: Mapping[str, Any] | None, patch: Mapping[str, Any]
+) -> dict[str, Any]:
+    """부분 수정의 값 묶음 — 지금 값에 보낸 칸을 병합해(`merge_properties`) 지금 정의로
+    검사하고 저장할 모양으로 돌려준다. 객체 수정 · 일괄 수정 · 파일 입력이 함께 쓴다.
+
+    **지금 정의에 없는 저장값(`leftover_properties`)은 검사에서 빼고 그대로 남긴다.** 저장값
+    전체를 지금 정의로 검사하던 때는, 값이 남은 속성을 지운 뒤로 그 객체의 어느 칸을 고쳐도
+    「정의되지 않은 속성입니다」 로 거절됐다 — 지운 칸은 폼에 없어 화면에서는 풀 길도 없었다
+    (SP ADR 0123 G1).
+
+    **모르는 키는 보낸 칸에서만 거절한다**(ONTOLOGY-0020). 저장된 값을 그대로 되보낸 것은
+    바꾸지 않은 것이라 받고(화면의 수정 폼은 받은 값을 통째로 되보낸다), `null` 은 그 남은 값을
+    지운다.
+    """
+    current = current or {}
+    known = {one.key for one in defs}
+    refused = sorted(
+        key
+        for key, value in patch.items()
+        if key not in known
+        and value is not None
+        and (key not in current or current[key] != value)
+    )
+    if refused:
+        # 정의의 검사(`validate_properties`)와 같은 코드 · 같은 말이다.
+        raise InvalidValue(
+            code("ONTOLOGY", 20),
+            f"정의되지 않은 속성입니다: {', '.join(refused)}. "
+            "속성을 먼저 정의하거나 키를 확인하세요.",
+        )
+    merged = merge_properties(dict(current), dict(patch))
+    cleaned = validate_properties(
+        defs, {key: value for key, value in merged.items() if key in known}
+    )
+    return {**cleaned, **leftover_properties(defs, merged)}
 
 
 def require_year_order(valid_from_year: int | None, valid_to_year: int | None) -> None:

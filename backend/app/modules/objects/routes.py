@@ -154,6 +154,7 @@ from app.modules.objects.services import (
     count_of,
     normalize_key,
     page_rows,
+    patched_properties,
     properties_of,
     require_key_free,
     require_refs_exist,
@@ -2419,8 +2420,8 @@ def update_object(
 
     if payload.properties is not None:
         defs = properties_of(db, object_type.id)
-        merged = merge_properties(row.properties or {}, payload.properties)
-        cleaned = validate_properties(defs, merged)
+        # 지금 정의에 없는 저장값(지운 속성의 값)은 검사에서 빼고 그대로 남긴다.
+        cleaned = patched_properties(defs, row.properties, payload.properties)
         require_refs_exist(db, defs, cleaned, row.properties or {}, user=user)
         require_unique_properties(
             db,
