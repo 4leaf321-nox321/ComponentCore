@@ -20,6 +20,16 @@ from app.shared.errors import AppError, Forbidden, NotFound, code
 
 _INVALID_LOGIN = "아이디 또는 비밀번호가 올바르지 않습니다."
 
+#: 임시 비밀번호(`must_change_password`)인 사람에게 — 그 로그인 세션이 열어 둔 길(내 정보 ·
+#: 비밀번호 변경 · 로그아웃, `shared/auth.py`) 밖을 부를 때와 액세스 토큰을 발급하려 할 때
+#: (AUTH-115, SP ADR 0123 B7).
+MUST_CHANGE_PASSWORD = code("AUTH", 115)
+MUST_CHANGE_PASSWORD_MESSAGE = (
+    "임시 비밀번호를 먼저 변경하십시오. 변경하기 전에는 내 정보 조회, 비밀번호 변경, "
+    "로그아웃만 할 수 있고 액세스 토큰도 발급할 수 없습니다(화면에서 로그인하면 변경 화면이 "
+    "열립니다)."
+)
+
 
 def _now() -> datetime:
     return datetime.now(UTC)
@@ -267,6 +277,15 @@ SCOPES: dict[str, str] = {
 def create_pat(
     db: Session, user: User, name: str, expires_in_days: int | None, scopes: list[str]
 ) -> tuple[str, PatOut]:
+    # **임시 비밀번호인 동안은 발급하지 않는다**(SP ADR 0123 B7) — 로그인 세션은 이 길에 닿기
+    # 전에 막히지만(`shared/auth._enforce_password_change`), 전에 발급한 토큰으로 새 토큰을
+    # 만들거나 이 함수를 부르는 새 길이 생겨도 샌 임시 비밀번호로 오래 사는 자격이 나가지 않게.
+    if user.must_change_password:
+        raise Forbidden(
+            MUST_CHANGE_PASSWORD,
+            MUST_CHANGE_PASSWORD_MESSAGE,
+            details={"must_change_password": True},
+        )
     granted = list(dict.fromkeys(scopes or ["read"]))
     unknown = [one for one in granted if one not in SCOPES]
     if unknown:
