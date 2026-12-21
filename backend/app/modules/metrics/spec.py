@@ -1045,11 +1045,20 @@ def _estimate(db: Session, built: Built, out: Plan) -> None:
             periods = int(found[0])
             product *= max(periods, 1)
             out.period_from = found[1].isoformat() if found[1] is not None else None
-            out.period_to = (
-                axes.next_period(found[2], built.time.grain).isoformat()
-                if found[2] is not None
-                else None
+            # 9999년의 마지막 기간은 다음이 없다 — 끝을 비운다(끝 열림). 예전에는 그 값
+            # 하나로 미리 보기 · 만들기 · 정의 수정이 500 이라 지표를 저장할 수 없었다
+            # (SP ADR 0123 F1 · F2).
+            after = (
+                axes.next_period(found[2], built.time.grain) if found[2] is not None else None
             )
+            out.period_to = after.isoformat() if after is not None else None
+            if found[2] is not None and found[2] >= axes.PLAUSIBLE_END:
+                out.warnings.append(
+                    f"시간 칸의 가장 늦은 기간이 {axes.PLAUSIBLE_END.year}년 이후입니다"
+                    f"({axes.period_label(found[2].isoformat(), built.time.grain)}). "
+                    "‘종료 없음’을 9999-12-31로 적은 값이거나 날짜 오타일 수 있습니다. 계산은 "
+                    "그대로 하고, 추이와 분석은 그 기간을 표시하지 않고 따로 셉니다."
+                )
     if built.cohort is not None:
         found = counted(func.count(func.distinct(built.cohort.expr)))
         if found is None:

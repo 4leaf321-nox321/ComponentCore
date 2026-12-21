@@ -6,7 +6,7 @@
  * 축(`partial`)이 있으면 목록의 수가 셀의 수보다 클 수 있다고 함께 말한다.
  */
 
-import type { Drill } from '@/modules/metrics/api'
+import type { Drill, MetricSeries } from '@/modules/metrics/api'
 
 export function drillHref(drill: Drill): string {
   const params = new URLSearchParams()
@@ -54,4 +54,39 @@ export function freshness(metric: {
   if (!metric.last_run_at) return { label: '아직 안 셈', tone: 'neutral' }
   if (metric.stale) return { label: '오래됨', tone: 'warn' }
   return null
+}
+
+/** 기간 시작일 → 그 단위의 이름(2026-03 · 2026-Q1 · 2026-W09) — 서버 `axes.period_label` 과 같다. */
+export function periodLabel(iso: string, grain: string | null | undefined): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso)
+  if (!match) return iso
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])]
+  if (grain === 'year') return match[1]
+  if (grain === 'quarter') return `${match[1]}-Q${Math.floor((month - 1) / 3) + 1}`
+  if (grain === 'month') return `${match[1]}-${match[2]}`
+  if (grain === 'week') {
+    const thursday = new Date(Date.UTC(year, month - 1, day))
+    thursday.setUTCDate(thursday.getUTCDate() - ((thursday.getUTCDay() + 6) % 7) + 3)
+    const weekYear = thursday.getUTCFullYear()
+    const first = Date.UTC(weekYear, 0, 1)
+    const week = Math.floor((thursday.getTime() - first) / (7 * 86_400_000)) + 1
+    return `${weekYear}-W${String(week).padStart(2, '0')}`
+  }
+  return iso.slice(0, 10)
+}
+
+/**
+ * 추이의 기간 잘림 — 기간이 상한을 넘어 최근 쪽만 그렸으면 어디부터 표시했는지와 표시하지 않은 기록
+ * 수를 말한다(SP ADR 0123 F2). 몇 건만 빠졌고 가장 이른 기간이 1970-01-01 · 0001-01-01 같은 날이면
+ * 대개 날짜를 모를 때 입력한 값이다. 그 기록은 표 탭의 기간별 표(기간마다 「N건 보기」)로 찾고, 앞
+ * 기간은 「기간 시작」 · 「기간 끝(앞까지)」 으로 범위를 좁혀 본다. 잘리지 않았으면 null.
+ */
+export function seriesTrimNotice(data: MetricSeries): string | null {
+  const trim = data.trimmed
+  if (!trim) return null
+  const head = `기간이 상한 ${shownNumber(trim.max_periods)}기간을 넘어 ${periodLabel(trim.shown_from, data.grain)}부터 표시합니다(전체 ${shownNumber(trim.periods_total)}기간).`
+  if (trim.dropped_count === 0) return `${head} 그 앞 기간에는 기록이 없습니다.`
+  const since = trim.earliest ? `(가장 이른 기간 ${periodLabel(trim.earliest, data.grain)})` : ''
+  const grouped = `${(data.grain && GRAIN_LABELS[data.grain]) || '기간'}별`
+  return `${head} 그 앞의 기록 ${shownNumber(trim.dropped_count)}건${since}은 표시하지 않았습니다. 날짜를 모를 때 입력하는 1970-01-01 같은 값일 수 있습니다. 그 기록은 ‘표’ 탭의 ‘기간으로 묶기’ 선택지(‘${grouped}’)로 확인할 수 있고, 앞 기간은 ‘기간 시작’과 ‘기간 끝(앞까지)’으로 범위를 좁혀 볼 수 있습니다.`
 }

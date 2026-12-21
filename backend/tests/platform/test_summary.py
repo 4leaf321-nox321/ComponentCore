@@ -756,3 +756,48 @@ def test_기간_단위는_날짜_칸에만_모르는_단위는_거절(
         headers=admin.headers,
     )
     assert bad_view.status_code == 422
+
+
+def _endless(client: TestClient, admin: Signed) -> str:
+    """2026-01 ~ 2026-05 의 다섯 달(달마다 한 건)과 「종료 없음」 9999-12-31 두 건."""
+    kind = _make_type(client, admin, label="계약")
+    _make_property(client, admin, kind, key="ends", label="유효 종료일", data_type="date")
+    for month in range(1, 6):
+        _make_object(
+            client,
+            admin,
+            kind,
+            label=f"계약{month}",
+            properties={"ends": f"2026-{month:02d}-15"},
+        )
+    for index in range(2):
+        _make_object(
+            client, admin, kind, label=f"무기한{index}", properties={"ends": "9999-12-31"}
+        )
+    return kind
+
+
+def test_종료_없음_9999년_하나로_날짜_축_통계가_멈추지_않고_그_막대는_끝이_열린_범위다(
+    client: TestClient, admin: Signed
+) -> None:
+    """SP ADR 0123 F1 — 9999-12-31 하나로 단위와 상관없이 500 이었다(9999년의 마지막 기간의
+    다음 기간을 만들다 넘쳤다). 그 막대는 `lt` 없이 `gte` 하나로 거른다."""
+    kind = _endless(client, admin)
+    for grain in ("day", "week", "month", "quarter", "year"):
+        found = _summary(client, admin, kind, group_by="properties.ends", grain=grain)
+        buckets = {one["key"]: one for one in found["buckets"]}
+        last = max(key for key in buckets if key)
+        assert last.startswith("9999-"), (grain, sorted(buckets))
+        assert buckets[last]["count"] == 2, grain
+        assert buckets[last]["range"] == {"gte": last, "lt": None}, grain
+        assert found["total"] == 7, grain
+
+    month = _summary(client, admin, kind, group_by="properties.ends", grain="month")
+    ordinary = next(one for one in month["buckets"] if one["key"] == "2026-03-01")
+    assert ordinary["range"] == {"gte": "2026-03-01", "lt": "2026-04-01"}
+    # 그 막대의 거르기(`gte` 하나)로 목록을 열면 두 건이다.
+    listed = client.get(
+        f"/api/objects/{kind}", params={"f.ends.gte": "9999-12-01"}, headers=admin.headers
+    )
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["total"] == 2

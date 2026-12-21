@@ -27,7 +27,12 @@ import type {
   MetricTable,
   ReadHeader,
 } from '@/modules/metrics/api'
-import { GRAIN_LABELS, drillHref, shownNumber } from '@/modules/metrics/metricDrill'
+import {
+  GRAIN_LABELS,
+  drillHref,
+  seriesTrimNotice,
+  shownNumber,
+} from '@/modules/metrics/metricDrill'
 import { Chart } from '@/shared/charts'
 import { LazyPlot } from '@/shared/charts/LazyPlot'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
@@ -106,6 +111,12 @@ function HeaderLine({ header }: { header: ReadHeader }) {
   if (header.negative_age > 0)
     parts.push(`코호트보다 앞선 기록 ${shownNumber(header.negative_age)}건`)
   if (header.truncated) parts.push('상한에서 잘렸습니다 — 기준이나 기간을 좁히세요')
+  if (header.later_count)
+    // 그럴듯한 해 뒤의 기간(「종료 없음」 9999-12-31 · 먼 미래 오타)은 추이 · 행렬의 끝을 정하지
+    // 않는다 — 그 값 하나가 끝을 9999년으로 밀지 않게 따로 센다(SP ADR 0123 F1).
+    parts.push(
+      `${(header.later_from ?? '2100').slice(0, 4)}년부터의 기록 ${shownNumber(header.later_count)}건은 표시하지 않았습니다(9999-12-31 같은 ‘종료 없음’ 값일 수 있습니다)`,
+    )
   if (header.denominator?.missing)
     parts.push(`분모가 없어 비율이 빈 셀 ${shownNumber(header.denominator.missing)}개`)
   return <p className="text-muted-foreground text-xs">{parts.join(' · ')}</p>
@@ -609,9 +620,18 @@ function SeriesView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, ratio])
   const single = data.lines.length === 1 ? data.lines[0] : null
+  const trimmed = seriesTrimNotice(data)
   return (
     <>
       <HeaderLine header={data} />
+      {trimmed && (
+        <p
+          role="note"
+          className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
+        >
+          {trimmed}
+        </p>
+      )}
       {data.lines_truncated && (
         <p className="text-muted-foreground text-xs">선이 많아 위의 것만 그렸습니다.</p>
       )}

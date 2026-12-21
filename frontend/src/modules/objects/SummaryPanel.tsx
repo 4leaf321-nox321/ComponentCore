@@ -121,7 +121,11 @@ interface Props {
   onSettings: (next: SummarySettings) => void
   /** 막대를 눌렀을 때 — 걸 수 있는 축이면 부른다. 날짜 축이면 그 칸의 범위(`gte` · `lt`)를
    *  함께 준다 — 키 하나를 `eq` 로 걸면 0건이다. */
-  onPick: (field: string, key: string | null, range?: { gte: string; lt: string } | null) => void
+  onPick: (
+    field: string,
+    key: string | null,
+    range?: { gte: string; lt: string | null } | null,
+  ) => void
   onClose: () => void
   /**
    * 홈 게시를 낼 수 있나 — **인터페이스 목록은 안 된다**(게시는 저장된 뷰라 타입의 것이다).

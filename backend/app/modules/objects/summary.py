@@ -105,7 +105,7 @@ class Bucket:
     """`metric` 이 count 가 아닐 때의 값. count 면 None."""
     parts: list[Part] = field(default_factory=list)
     """세부 기준을 줬을 때만 채워진다. 합은 이 칸의 `count` 와 맞는다."""
-    range: tuple[str, str] | None = None
+    range: tuple[str, str | None] | None = None
     """날짜 축이면 이 칸의 (gte, lt) — 막대를 누르면 **범위 조건** 둘이 된다. 키 하나를 `eq` 로
     걸면 0건이다(저장값은 날짜 하나하나다)."""
 

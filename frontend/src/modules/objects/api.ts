@@ -720,7 +720,8 @@ export interface Bucket {
   value: number | null
   parts: Part[]
   /** 날짜 축이면 이 칸의 범위 — 막대를 누르면 `gte` · `lt` 두 조건이 된다(`eq` 는 0건). */
-  range?: { gte: string; lt: string } | null
+  /** 9999년의 마지막 기간은 `lt` 가 null — 끝이 열렸다(그 막대는 `gte` 하나다). */
+  range?: { gte: string; lt: string | null } | null
 }
 
 /** 묶을 수 있는(또는 셀 수 있는) 축 하나. */

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -296,6 +296,15 @@ class ReadHeader(BaseModel):
     denominator: DenominatorOut | None
     stay: StayOut | None = None
     """머무는 기간이 있는 지표 — 기간의 값은 그 기간에 생긴 것이 아니라 최근 N기간의 합이다."""
+    later_count: int = 0
+    """**그 뒤** — 그럴듯한 해 뒤(`later_from` 부터 — 「종료 없음」 9999-12-31 · 먼 미래
+    오타)의 기간(추이) · 코호트(코호트 행렬)에 든 기록 수. 추이 · 행렬은 그 기간을 그리지 않고
+    끝을 그럴듯한 해 안의 마지막 기간에 둔다(SP ADR 0123 F1). 그럴듯한 해 안의
+    끝(`period_to` · `cohort_to`)을 주면 그 범위를 그대로 그리고 0 이다 — 끝이 그 뒤면
+    (`period_to=9999-12-31` — 「끝 없이」) 끝이 열린 것과 같아 센다. 표(`table`)는 셀을 그대로
+    실어 늘 0, 분석은 주의(`later_excluded`)로 말하고 이 칸은 0."""
+    later_from: date | None = None
+    """그 뒤의 시작일(2100-01-01) — `later_count` 를 셌을 때만."""
 
 
 class TableOut(ReadHeader):
@@ -330,12 +339,42 @@ class LineOut(BaseModel):
     points: list[PointOut]
 
 
+class SeriesTrimOut(BaseModel):
+    """기간이 상한(`max_periods`)을 넘어 **최근 쪽만** 그렸다 — 그때 머리의 `truncated` 도
+    참이다.
+
+    빈 기간을 0 으로 채운 기간 목록은 상한까지만 편다. 예전에는 가장 이른 셀부터 펴다
+    상한에서 멈춰, 날짜를 모를 때 적는 1970-01-01 접수일 하나로 일 단위 추이가 1970 ~
+    1997년만 그리고 최근 자료를 말없이 버렸다(SP ADR 0123 F2). 자를 때는 **끝의 빈 기간**(범위
+    안의 마지막 기록 뒤)부터 자르고 — 요청한 끝이 기록보다 훨씬 뒤여도 기록을 버리지 않는다 —
+    그래도 넘으면 범위(`period_from`)를 안 주었을 때는 최근 쪽 상한 안의 **첫 기록부터**(줄은
+    첫 기록부터다), 주었을 때는 그 범위의 최근 쪽 상한만큼 그린다. 수는 읽은 셀에서 센다."""
+
+    max_periods: int
+    """기간 상한(1만) — 일 단위 약 27년, 주 단위 약 192년, 월 단위 약 833년."""
+    periods_total: int
+    """자르기 전의 기간 수 — 범위의 시작(없으면 첫 셀)부터 끝까지."""
+    shown_from: date
+    """그린 첫 기간의 시작일 — 이 앞의 셀은 그리지 않았다. 그 앞을 보려면 `period_to` 를 이
+    날로(`period_from` 과 함께) 좁혀 다시 읽는다."""
+    earliest: date | None = None
+    """그리지 않은 셀 가운데 가장 이른 기간 — 1970-01-01 · 1900-01-01 · 0001-01-01 이면 날짜를
+    모를 때 적은 값일 수 있다. 그리지 않은 셀이 없으면 null."""
+    dropped_cells: int
+    """그리지 않은 셀 수(선마다 따로 센다)."""
+    dropped_count: int
+    """그 셀들의 기록 수 — 0 이면 빈 기간만 빠졌다."""
+
+
 class SeriesOut(ReadHeader):
     split: str | None
     lines: list[LineOut]
     lines_truncated: bool
     composition: bool = False
     """점마다 그 기간의 구성비(%)가 실렸나."""
+    trimmed: SeriesTrimOut | None = None
+    """기간이 상한을 넘어 최근 쪽만 그렸으면 그 내역 — 아니면 null. 그린 첫 기간 앞의 기록은
+    선에 없다(`dropped_count`)."""
 
 
 class CohortCellOut(BaseModel):
