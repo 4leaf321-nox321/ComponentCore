@@ -1,4 +1,4 @@
-"""도메인이 공통 화면에 자기를 끼우는 자리 — **일곱.**
+"""도메인이 공통 화면에 자기를 끼우는 자리 — **여덟.**
 
 공통 틀에는 도메인을 모르는 화면이 있고, 그것들은 도메인이 무엇인지 모른다.
 
@@ -9,6 +9,7 @@
     객체의 연도 추론     -> temporal_source  이 객체가 언제 쓰였나
     첨부 올리기 · 떼기   -> attachment_owner 그 자리가 있나 · 고칠 수 있나 · 무엇만 받나
     첨부 목록 · 내려받기 -> attachment_reader 그 자료를 지금 볼 수 있나
+    변경 이력(감사) 목록 -> audit_view      보는 사람이 못 볼 것(못 보는 객체의 이름)
 
 ## 왜 레지스트리인가
 
@@ -37,7 +38,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -200,6 +201,23 @@ _contents: list[ContentProvider] = []
 _temporal: list[TemporalProvider] = []
 _attachment_owners: dict[str, AttachmentOwnerProvider] = {}
 _attachment_readers: dict[str, AttachmentReaderProvider] = {}
+
+
+@dataclass(frozen=True)
+class AuditView:
+    """변경 이력(감사 목록)의 한 줄을 **보는 사람에게 보일 모양** — 기록을 남긴 도메인이 그
+    사람이 못 보는 것(못 보는 객체의 이름)을 빼고 돌려준다.
+
+    기록은 고치지 않는다(고칠 수 있으면 감사가 아니다) — 응답만 다르다."""
+
+    target_label: str
+    changes: dict[str, Any]
+    reason: str | None
+
+
+#: (db, 보는 사람, 감사 기록들) -> 기록 id → 보일 모양. **손댈 것이 있는 기록만** 싣는다.
+AuditViewProvider = Callable[[Session, User, Sequence[Any]], dict[uuid.UUID, AuditView]]
+_audit_views: list[AuditViewProvider] = []
 _profile: list[Callable[[Session], list[ProfileFact]]] = []
 
 
@@ -306,6 +324,21 @@ def attachment_readable(
     본다)."""
     provider = _attachment_readers.get(owner_table)
     return True if provider is None else provider(db, user, owner_id)
+
+
+def register_audit_view(provider: AuditViewProvider) -> None:
+    """변경 이력(감사 목록)을 응답하기 전에 **보는 사람의 눈으로** 고칠 길 — 기록을 남긴
+    도메인이 등록한다(SP ADR 0123 A3)."""
+    if provider not in _audit_views:
+        _audit_views.append(provider)
+
+
+def audit_views(db: Session, viewer: User, rows: Sequence[Any]) -> dict[uuid.UUID, AuditView]:
+    """등록된 길마다 묻고 합친다 — 손댈 기록만. 등록이 없으면 빈 dict(그대로 낸다)."""
+    out: dict[uuid.UUID, AuditView] = {}
+    for provider in _audit_views:
+        out.update(provider(db, viewer, rows))
+    return out
 
 
 def has_temporal_source() -> bool:

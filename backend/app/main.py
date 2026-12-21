@@ -45,6 +45,7 @@ from app.modules.metrics import services as metrics_services
 from app.modules.notices import routes as notice_routes
 from app.modules.notifications import routes as notifications_routes
 from app.modules.objects import attachments as objects_attachments
+from app.modules.objects import auditview as objects_auditview
 from app.modules.objects import misses as objects_misses
 from app.modules.objects import quality as objects_quality
 from app.modules.objects import review as objects_review
@@ -183,6 +184,7 @@ def register_platform() -> None:
     extensions.register_workspace_content(metrics_services.workspace_content)
     extensions.register_attachment_owner("objects", objects_attachments.owner)
     extensions.register_attachment_reader("objects", objects_attachments.readable)
+    extensions.register_audit_view(objects_auditview.shown)
     extensions.register_maintenance(objects_quality.maintenance)
     extensions.register_stats(objects_quality.stats)
     extensions.register_maintenance(objects_misses.maintenance)

@@ -14,6 +14,7 @@ from app.database import get_db
 from app.modules.accounts.models import User
 from app.modules.audit.models import AccessLog, AuditEntry
 from app.modules.audit.schemas import AccessLogOut, AuditEntryOut
+from app.shared import extensions
 from app.shared.auth import current_user, require_system_admin
 from app.shared.errors import Forbidden, code
 from app.shared.pagination import MAX_LIMIT, Page, clamp_limit
@@ -51,12 +52,31 @@ def list_entries(
         stmt = stmt.where(AuditEntry.target_table == target_table)
 
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    rows = db.scalars(stmt.order_by(AuditEntry.created_at.desc()).limit(limit).offset(offset))
+    rows = list(
+        db.scalars(stmt.order_by(AuditEntry.created_at.desc()).limit(limit).offset(offset))
+    )
+    # **보는 사람의 눈으로** — 못 보는 객체의 이름을 뺀다(SP ADR 0123 A3). 관계 · 병합 기록은
+    # 그때 본 끝의 이름을 박아 두어, 객체 이력은 가리는 비공개 부서 객체의 이름이 여기서는
+    # 보였다. 기록은 고치지 않고 응답만 바꾼다.
+    views = extensions.audit_views(db, user, rows)
     return Page(
-        items=[AuditEntryOut.model_validate(row) for row in rows],
+        items=[_out(row, views.get(row.id)) for row in rows],
         total=total,
         limit=clamp_limit(limit),
         offset=offset,
+    )
+
+
+def _out(row: AuditEntry, view: extensions.AuditView | None) -> AuditEntryOut:
+    out = AuditEntryOut.model_validate(row)
+    if view is None:
+        return out
+    return out.model_copy(
+        update={
+            "target_label": view.target_label,
+            "changes": view.changes,
+            "reason": view.reason,
+        }
     )
 
 

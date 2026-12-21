@@ -21,7 +21,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -177,21 +176,85 @@ def _entries(db: Session, row: ObjectInstance) -> list[AuditEntry]:
     return list(db.scalars(stmt))
 
 
-def _hidden_ends(db: Session, viewer: User | None, rows: list[AuditEntry]) -> set[str]:
-    """관계 기록의 끝 중 **보는 사람이 지금 못 보는 객체**의 id.
+#: 지우기 · 병합이 까닭에 걸린 객체의 이름을 박은 기록(`lifecycle` 의 「<지운 것> 을 삭제하면서
+#: 참조를 비움」 · 「<진 쪽> 을 <이긴 쪽> 에 합침」)을, 걸린 객체를 못 보는 사람에게 보일 까닭
+#: (SP ADR 0123 A3). 이름이 어디서 끝나는지 글자로는 못 가르므로 통째로 바꾼다.
+DETACHED = "가리키던 객체를 삭제하면서 참조를 비움"
+MERGED = "가리키던 객체를 다른 객체에 병합"
+MERGED_INTO = "다른 객체를 이 객체에 병합"
+
+
+def ids_in(value: Any) -> set[str]:
+    """값 안에 든 객체 id 모양의 글자 전부(목록 · 묶음 안까지) — 모양을 맞춘 것."""
+    if isinstance(value, str):
+        try:
+            return {str(uuid.UUID(value))}
+        except ValueError:
+            return set()
+    if isinstance(value, list):
+        return {one for item in value for one in ids_in(item)}
+    if isinstance(value, dict):
+        return {one for item in value.values() for one in ids_in(item)}
+    return set()
+
+
+def plain_reason(entry: AuditEntry) -> str | None:
+    """까닭에 이름을 박은 지우기 · 병합 기록이면 그 자리에 쓸 이름 없는 까닭, 아니면 None."""
+    reason = entry.reason or ""
+    if reason.endswith(" 을 삭제하면서 참조를 비움"):
+        return DETACHED
+    if " 을 " in reason and reason.endswith(" 에 합침"):
+        return MERGED_INTO if entry.action == "object.merge" else MERGED
+    return None
+
+
+def reason_names(entry: AuditEntry, own: str) -> set[str]:
+    """까닭에 이름이 박혔을 수 있는 객체 — 병합 기록은 진 쪽, 관계 기록은 양 끝, 칸을 고친
+    기록은 그 칸의 앞뒤 값에 든 id 전부(여러 값 칸의 다른 값도 들어 넉넉히 가린다). `own`
+    (보고 있는 객체)은 뺀다. 이름 없는 까닭이면 비어 있다."""
+    if plain_reason(entry) is None:
+        return set()
+    changes = entry.changes or {}
+    if changes.get("merged_from"):
+        found = ids_in(changes["merged_from"])
+    elif entry.target_table != "objects":
+        found = ids_in(changes.get("src")) | ids_in(changes.get("dst"))
+    else:
+        prop = changes.get("properties")
+        found = (
+            ids_in(prop.get("before")) | ids_in(prop.get("after"))
+            if isinstance(prop, dict)
+            else set()
+        )
+    return found - {own}
+
+
+def told_reason(entry: AuditEntry, own: str, hidden: set[str]) -> str | None:
+    """보는 사람에게 보일 까닭 — 이름을 박은 까닭에 못 보는 객체가 걸렸으면 이름 없는 까닭."""
+    plain = plain_reason(entry)
+    if plain is not None and reason_names(entry, own) & hidden:
+        return plain
+    return entry.reason
+
+
+def _hidden_ends(
+    db: Session, viewer: User | None, rows: list[AuditEntry], own: str
+) -> set[str]:
+    """관계 기록의 끝과 까닭에 이름이 박힌 객체 중 **보는 사람이 지금 못 보는 객체**의 id.
 
     기록은 맺을 때의 양 끝 이름(`src_label` · `dst_label`)을 박아 둔다. 그대로 내보내면 상세의
-    「관련 객체」 는 숨기는 남의 부서 객체 이름이 이력에서는 보인다(2026-10-08). 객체 표에
-    없는 끝(원 표 — 부서 · 계정)은 부서 소유가 아니라 늘 보인다."""
+    「관련 객체」 는 숨기는 남의 부서 객체 이름이 이력에서는 보인다(2026-10-08). 지우기 ·
+    병합의 까닭도 걸린 객체의 이름을 박아 둔다(`reason_names`). 객체 표에 없는 끝(원 표 —
+    부서 · 계정)은 부서 소유가 아니라 늘 보인다."""
     if viewer is None or viewer.is_system_admin:
         return set()
     ends: set[uuid.UUID] = set()
     for entry in rows:
-        if entry.target_table == "objects":
-            continue
-        for name in ("src", "dst"):
-            with contextlib.suppress(ValueError):
-                ends.add(uuid.UUID(str((entry.changes or {}).get(name))))
+        named = reason_names(entry, own)
+        if entry.target_table != "objects":
+            named |= ids_in((entry.changes or {}).get("src"))
+            named |= ids_in((entry.changes or {}).get("dst"))
+        ends.update(uuid.UUID(one) for one in named)
     return {str(one) for one in system.hidden_objects(db, viewer, ends)}
 
 
@@ -202,7 +265,7 @@ def history_of(db: Session, row: ObjectInstance, *, viewer: User | None = None) 
     # 거꾸로 — 지금 값에서 출발해 각 기록의 before 를 대며 앞으로 간다.
     running: dict[str, Any] = audit_state(row)
     workspaces = _workspace_names(db, rows)
-    hidden = _hidden_ends(db, viewer, rows)
+    hidden = _hidden_ends(db, viewer, rows, str(row.id))
     out: list[Entry] = []
     for entry in reversed(rows):
         is_object = entry.target_table == "objects"
@@ -245,7 +308,7 @@ def history_of(db: Session, row: ObjectInstance, *, viewer: User | None = None) 
                 at=entry.created_at,
                 actor_label=entry.actor_label,
                 action=entry.action,
-                reason=entry.reason,
+                reason=told_reason(entry, str(row.id), hidden),
                 kind="object" if is_object else "relation",
                 changes=_split_properties(changes, workspaces) if is_object else {},
                 relation=relation,
