@@ -7,15 +7,30 @@
 
 from __future__ import annotations
 
+import json
+import threading
+import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from app.modules.objects.models import ObjectInstance, ObjectLink
+from app.database import SessionLocal
+from app.modules.accounts.models import User
+from app.modules.audit.models import AuditEntry
+from app.modules.bundles import undo
+from app.modules.bundles.models import BundleRun
+from app.modules.objects import relations
+from app.modules.objects.models import ObjectInstance, ObjectLink, ObjectRelation
+from app.modules.ontology.models import RelationType
+from app.shared.errors import code
 from tests.platform.conftest import Signed, bundle_import, finish_job
+from tests.platform.test_relation_race import _blocked_or_done
 
 
 def _uniq(base: str) -> str:
@@ -873,3 +888,437 @@ def test_덮어쓴_판을_되돌리면_사람이_고친_칸_표시도_돌아온�
     assert kept["action"] == "unchanged", kept
     assert "사람이 고친 칸은 그대로 둡니다" in kept["message"], kept
     assert _detail(client, admin, tool, t1["id"])["properties"]["note"] == "담당자 값"
+
+
+# --- 되돌리는 틈의 저장 · 같은 판의 적용 둘 · 다시 잇는 선의 끝 (SP ADR 0123 E9 · N4) ---
+#
+# 적용은 객체 · 선의 줄을 잠그고 다시 읽은 뒤 판정하고 쓴다(`undo._get`), 판 행은 잠그고
+# 「이미 되돌렸나」 를 본다, 다시 이을 선의 끝과 이 판이 고친 객체는 줄을 돌기 전에 한 id
+# 차례로 잠근다(`undo._hold_counted_ends`). 시험은 다른 세션이 무언가를 쥔 채(커밋 전) 작업을
+# 워커 스레드로 돌리고, 워커가 잠금을 기다리는 것을 DB 에서 본 뒤 그 세션을 커밋한다 — 시각에
+# 기대지 않는다.
+
+
+def _start_undo(client: TestClient, who: Signed, run_id: str, *, apply: bool) -> uuid.UUID:
+    started = client.post(
+        f"/api/bundles/runs/{run_id}/undo", params={"apply": apply}, headers=who.headers
+    )
+    assert started.status_code == 202, started.text
+    return uuid.UUID(started.json()["id"])
+
+
+def _job(client: TestClient, who: Signed, job_id: uuid.UUID) -> dict[str, Any]:
+    got = client.get(f"/api/tasks/{job_id}", headers=who.headers)
+    assert got.status_code == 200, got.text
+    return dict(got.json())
+
+
+def _work_until(job_id: uuid.UUID) -> None:
+    """워커를 **그 작업이 끝날 때까지** 돌린다(이 스레드에서). 큐 앞에 남의 작업이 있어도."""
+    from app.modules.tasks import services as job_services
+    from app.modules.tasks.models import Job
+
+    with SessionLocal() as session:
+        for _ in range(50):
+            session.expire_all()
+            status = session.scalar(select(Job.status).where(Job.id == job_id))
+            session.rollback()
+            if status not in ("queued", "running"):
+                return
+            if not job_services.process_one("test-worker"):
+                return
+
+
+def _run_while_held(db: Session, job_id: uuid.UUID, release: Callable[[], None]) -> bool:
+    """다른 세션이 무언가를 쥔 채(커밋 전) 그 작업을 **워커 스레드**로 돌린다 — 워커가 잠금을
+    기다리거나 끝나면 `release`(그 세션의 커밋)를 부르고, 작업이 끝날 때까지. 워커가 잠금을
+    기다렸으면 참이다."""
+    worker = threading.Thread(target=lambda: _work_until(job_id))
+    worker.start()
+    waited = False
+    try:
+        deadline = time.monotonic() + 15
+        while worker.is_alive():
+            waiting = db.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock' "
+                    "AND pid <> pg_backend_pid()"
+                )
+            )
+            db.rollback()
+            if waiting:
+                waited = True
+                break
+            assert time.monotonic() < deadline, "작업이 잠금에도 안 닿고 끝나지도 않았다"
+            time.sleep(0.05)
+    finally:
+        release()
+        worker.join(timeout=60)
+    assert not worker.is_alive(), "작업이 끝나지 않았다"
+    return waited
+
+
+def test_되돌리는_틈에_커밋된_화면_저장을_덮지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """**되돌리기가 객체를 잠그지 않고 읽어**, 「그 사이 바뀌었나」 를 본 뒤 칸을 통째로
+    쓰기까지의 틈에 커밋된 담당자의 저장을 판 전 값으로 덮었다(화면 고치기 · 이력 되돌리기는
+    잠근다).
+
+    다른 세션이 T-1 의 메모를 고쳐 둔 채(줄을 잠그고 썼고 커밋 전) 적용을 돌린다. 잠그고
+    읽으면 적용은 그 커밋을 기다렸다가 새 값을 보고 「그 뒤에 바뀌어 안 되돌립니다」 다. 안
+    잠그면 커밋 전의 값으로 판정해 담당자의 메모를 「처음」 으로 덮었다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "note": "처음"}])
+    moved = _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "note": "두번째"}])
+    t1 = str(_rows(client, admin, tool)[0]["id"])
+    job_id = _start_undo(client, admin, moved["run_id"], apply=True)
+
+    other = SessionLocal()
+    try:
+        other.execute(
+            text(
+                "UPDATE objects SET properties = properties || CAST(:patch AS jsonb), "
+                "updated_at = now() WHERE id = :id"
+            ),
+            {"patch": json.dumps({"note": "담당자가 고침"}), "id": t1},
+        )
+        _run_while_held(db, job_id, other.commit)
+    finally:
+        other.rollback()
+        other.close()
+    done = _job(client, admin, job_id)
+    assert done["status"] == "done", done
+    [row] = done["result"]["rows"]
+    assert row["action"] == "unchanged" and "그 뒤에" in row["message"], row
+    assert _detail(client, admin, tool, t1)["properties"]["note"] == "담당자가 고침"
+
+
+def test_되돌리는_틈에_커밋된_관계_저장도_덮지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """관계 줄도 객체 줄과 같다 — 판이 고친 선의 근거를 담당자가 그 틈에 고쳐 저장했으면,
+    잠그고 읽어 그 저장을 보고 안 되돌린다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool, made_by = names["tool"], names["made_by"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1"}])
+    link = {"src": "T-1", "relation": made_by, "dst": "C-1"}
+    _links(client, admin, tool, [{**link, "evidence_note": "근거1"}])
+    moved = _links(client, admin, tool, [{**link, "evidence_note": "근거2"}])
+    edge_id = db.scalar(select(ObjectRelation.id).where(ObjectRelation.relation == made_by))
+    db.rollback()
+    assert edge_id is not None
+    job_id = _start_undo(client, admin, moved["run_id"], apply=True)
+
+    other = SessionLocal()
+    try:
+        other.execute(
+            text("UPDATE object_relations SET evidence_note = :note WHERE id = :id"),
+            {"note": "담당자가 고친 근거", "id": str(edge_id)},
+        )
+        _run_while_held(db, job_id, other.commit)
+    finally:
+        other.rollback()
+        other.close()
+    done = _job(client, admin, job_id)
+    assert done["status"] == "done", done
+    [row] = done["result"]["rows"]
+    assert row["action"] == "unchanged" and "그 뒤에" in row["message"], row
+    note = db.scalar(select(ObjectRelation.evidence_note).where(ObjectRelation.id == edge_id))
+    db.rollback()
+    assert note == "담당자가 고친 근거"
+
+
+def test_같은_판의_적용_둘이_함께_돌면_둘째는_이미_되돌린_판을_본다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """워커가 둘인 설치에서 **같은 판의 적용 둘이 함께 돌았다** — 「이미 되돌렸나」 를 잠금
+    없이 읽어 둘 다 「아직」 을 봤다. 판을 잠그고 읽으면 둘째는 첫째의 커밋을 기다렸다가
+    「이미 되돌린 판입니다」 를 본다."""
+    base, names = _world(admin.workspace)
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "note": "처음"}])
+    moved = _tools(client, admin, tool, [{"key": "T-1", "label": "툴1", "note": "두번째"}])
+    run_id = uuid.UUID(moved["run_id"])
+    job_id = _start_undo(client, admin, moved["run_id"], apply=True)
+
+    # 다른 워커가 같은 판을 먼저 되돌리는 중이다(아직 커밋 전).
+    other = SessionLocal()
+    try:
+        user = other.scalar(select(User).where(User.email == admin.email))
+        run = other.get(BundleRun, run_id)
+        assert user is not None and run is not None
+        assert undo.run_undo(other, user, run, apply=True).applied is True
+        _run_while_held(db, job_id, other.commit)
+    finally:
+        other.rollback()
+        other.close()
+    done = _job(client, admin, job_id)
+    assert done["status"] == "done", done
+    assert done["result"]["applied"] is False, done["result"]
+    assert any("이미 되돌린 판" in one for one in done["result"]["errors"]), done["result"]
+    undone = db.scalar(
+        select(func.count())
+        .select_from(AuditEntry)
+        .where(AuditEntry.action == "bundle.undo", AuditEntry.target_id == run_id)
+    )
+    db.rollback()
+    assert undone == 1
+
+
+def _emptied(client: TestClient, admin: Signed) -> tuple[dict[str, str], str, str, str]:
+    """`_moved` 판(툴 T-1 의 소속 미국사 → 한국사) 뒤 사용자가 한국사 선을 끊어 소속이 비었고,
+    관리자가 소속을 「하나만」 으로 조였다 — (이름들, 판, T-1 id, 일본사 id). 되돌리면 미국사
+    선을 다시 잇는데, 그 틈에 화면에서 일본사를 맺을 수 있다."""
+    names, run_id, t1 = _moved(client, admin)
+    tool, owner = names["tool"], names["owner"]
+    profile = client.get(f"/api/objects/{tool}/{t1}", headers=admin.headers).json()
+    edge = next(one for one in profile["related"] if one["object_label"] == "한국사")
+    cut = client.delete(
+        f"/api/objects/{tool}/{t1}/relations/{edge['relation_id']}", headers=admin.headers
+    )
+    assert cut.status_code == 204, cut.text
+    _tighten(client, admin, owner)
+    c3 = next(
+        one["id"] for one in _rows(client, admin, names["company"]) if one["key"] == "C-3"
+    )
+    return names, run_id, t1, str(c3)
+
+
+def _held_add(other: Session, slug: str, src: str, dst: str) -> None:
+    """화면의 관계 추가와 같은 길(제한 쪽 끝을 잠그고 세어 넣는다)을 다른 세션에서 —
+    **커밋하지 않는다**. 그 세션이 끝을 쥔 채로 두고 되돌리기를 돌려, 되돌리기도 끝을 잠그고
+    세는지 본다."""
+    kind = other.scalar(select(RelationType).where(RelationType.slug == slug))
+    assert kind is not None
+    src_id, dst_id = uuid.UUID(src), uuid.UUID(dst)
+    relations.require_cardinality(other, kind, src_id, dst_id)
+    other.add(ObjectRelation(src_object_id=src_id, dst_object_id=dst_id, relation=slug))
+    other.flush()
+
+
+def test_다시_잇는_틈에_화면이_같은_끝에_맺은_선을_기다렸다가_보고_다시_잇지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """화면이 T-1 에 일본사를 맺는 중(끝을 잠그고 넣었고 커밋 전)에 되돌리기를 적용한다. 적용은
+    다시 이을 선의 끝(T-1)을 잠그려 그 커밋을 기다렸다가, 일본사 선을 보고 미국사 줄을 오류로
+    둔다(전부 거둔다). 안 잠그던 때는 커밋 전 선을 못 보고 미국사를 다시 이어 T-1 의 소속이
+    둘이 됐다."""
+    names, run_id, t1, c3 = _emptied(client, admin)
+    tool, owner = names["tool"], names["owner"]
+    job_id = _start_undo(client, admin, run_id, apply=True)
+
+    other = SessionLocal()
+    try:
+        _held_add(other, owner, t1, c3)
+        waited = _run_while_held(db, job_id, other.commit)
+    finally:
+        other.rollback()
+        other.close()
+    assert waited, "적용이 다시 이을 선의 끝을 잠그려 기다려야 한다"
+    done = _job(client, admin, job_id)
+    assert done["status"] == "done", done
+    assert done["result"]["applied"] is False, done["result"]
+    row = next(one for one in done["result"]["rows"] if "미국사" in one["label"])
+    assert row["action"] == "error" and "그 사이 다른 선이 이어졌습니다" in row["message"], row
+    assert _edges(client, admin, tool, t1) == {"일본사"}
+
+
+def test_되돌리기가_다시_이은_끝에_화면이_맺으면_되돌리기의_커밋을_기다렸다가_409(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """반대 차례 — 되돌리기가 미국사 선을 다시 이은 뒤 커밋하기 전에 화면이 T-1 에 일본사를
+    맺는다. 화면은 끝을 잠그려 되돌리기의 커밋을 기다렸다가 미국사 선을 보고 409 다. 안 잠그던
+    때는 되돌리기가 그 끝을 쥐지 않아 화면이 커밋 전 선을 못 보고 넣었다."""
+    names, run_id, t1, c3 = _emptied(client, admin)
+    tool, owner = names["tool"], names["owner"]
+
+    other = SessionLocal()
+    got: dict[str, Any] = {}
+    try:
+        user = other.scalar(select(User).where(User.email == admin.email))
+        run = other.get(BundleRun, uuid.UUID(run_id))
+        assert user is not None and run is not None
+        assert undo.run_undo(other, user, run, apply=True).applied is True
+        adding = threading.Thread(
+            target=lambda: got.__setitem__(
+                "added",
+                client.post(
+                    f"/api/objects/{tool}/{t1}/relations",
+                    json={"relation": owner, "dst_object_id": c3},
+                    headers=admin.headers,
+                ),
+            )
+        )
+        adding.start()
+        try:
+            waited = _blocked_or_done(db, adding)
+        finally:
+            other.commit()
+            adding.join(timeout=30)
+    finally:
+        other.rollback()
+        other.close()
+    assert not adding.is_alive(), "화면의 관계 추가가 끝나지 않았다"
+    assert waited, "화면이 되돌리기가 쥔 끝을 기다려야 한다"
+    assert got["added"].status_code == 409, got["added"].text
+    assert got["added"].json()["error"]["code"] == code("OBJECTS", 23)
+    assert _edges(client, admin, tool, t1) == {"미국사"}
+
+
+def test_되돌리기_계획은_다시_이을_선의_끝을_잠그지_않고_적용은_잠근다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """계획은 아무것도 쓰지 않아 끝을 잠그지 않는다 — 적용이 다시 세며 잠근다(관계 파일의
+    미리 보기와 같다). 다른 연결이 T-1 줄을 공유 잠금(`FOR SHARE` — 선을 넣는 외래 키의 `KEY
+    SHARE` 와는 안 부딪고 끝 잠금과만 부딪는다)으로 쥔 채, 잠금을 1초만 기다리게 해서 본다."""
+    _names, run_id, t1, _c3 = _emptied(client, admin)
+
+    holder = SessionLocal()
+    work = SessionLocal()
+    try:
+        holder.execute(
+            select(ObjectInstance.id)
+            .where(ObjectInstance.id == uuid.UUID(t1))
+            .with_for_update(read=True)
+        ).all()
+        user = work.scalar(select(User).where(User.email == admin.email))
+        run = work.get(BundleRun, uuid.UUID(run_id))
+        assert user is not None and run is not None
+        work.execute(text("SET LOCAL lock_timeout = '1s'"))
+        planned = undo.run_undo(work, user, run, apply=False)
+        assert planned.ok, planned.plan.rows
+        with pytest.raises(OperationalError, match="lock timeout"):
+            undo.run_undo(work, user, run, apply=True)
+    finally:
+        work.rollback()
+        work.close()
+        holder.rollback()
+        holder.close()
+
+
+def test_되돌리기_적용은_고칠_객체도_끝과_한_id_차례로_먼저_잠가_다른_쓰기와_교착하지_않는다(
+    client: TestClient, admin: Signed, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """한 판이 툴 Y 의 이름을 고치고(객체 줄) 툴 X 의 소속을 미국사 → 한국사로 맞췄다(id 는
+    Y < X). 소속을 「하나만」 으로 조인 뒤 되돌리면 적용은 다시 이을 선의 끝 X 를 줄을 돌기
+    전에 잠근다. 이 판이 고친 Y 를 줄마다(`_object` — 기록의 역순, 선의 줄 뒤) 잡으면, 여러
+    줄을 **id 차례로 한 문장에** 잡는 다른 쓰기(관계 파일 적용 · 일괄 수정 · 병합)가 그 틈에
+    Y 를 쥔 채 X 를 기다리고 되돌리기는 Y 줄에서 Y 를 기다려 교착한다. 이제 적용은 Y 도 X 와
+    한 id 차례로 먼저 잡아, 그 쓰기는 되돌리기의 커밋을 기다렸다가 둘 다 잡는다.
+
+    되돌리기를 줄을 돌기 전 자리(`_hold_made_lines` — 끝을 잠근 뒤)에 세워 두고 다른 쓰기를
+    보낸다 — 그 쓰기가 잠금을 기다리는 것을 DB 에서 본 뒤에 되돌리기를 푼다."""
+    base, names = _world(admin.workspace)
+    owner = _uniq("ownedby")
+    base["ontology"]["relation_types"].append(
+        {
+            "slug": owner,
+            "label": "소속",
+            "src_type_slugs": [names["tool"]],
+            "dst_type_slugs": [names["company"]],
+        }
+    )
+    base["objects"][0]["rows"].append({"key": "C-2", "label": "한국사"})
+    assert bundle_import(client, admin, base)["applied"] is True
+    tool = names["tool"]
+    _tools(
+        client, admin, tool, [{"key": "T-1", "label": "툴1"}, {"key": "T-2", "label": "툴2"}]
+    )
+    keyed = {one["key"]: uuid.UUID(one["id"]) for one in _rows(client, admin, tool)}
+    (y_key, y_id), (x_key, x_id) = sorted(keyed.items(), key=lambda one: one[1])
+    _links(client, admin, tool, [{"src": x_key, "relation": owner, "dst": "C-1"}])
+    loaded = bundle_import(
+        client,
+        admin,
+        {
+            "objects": [
+                {
+                    "type_slug": tool,
+                    "workspace_slug": admin.workspace,
+                    "rows": [{"key": y_key, "label": "바뀐 이름"}],
+                }
+            ],
+            "relations": [
+                {
+                    "type_slug": tool,
+                    "rows": [{"src": x_key, "relation": owner, "dst": "C-2"}],
+                    "mode": "replace",
+                }
+            ],
+            "apply": True,
+        },
+    )
+    assert loaded["applied"] is True, loaded
+    run_id = uuid.UUID(loaded["run_id"])
+    _tighten(client, admin, owner)
+
+    original = undo._hold_made_lines
+    entered, gate = threading.Event(), threading.Event()
+
+    def pausing(*args: Any, **kwargs: Any) -> None:
+        if not entered.is_set():
+            entered.set()
+            assert gate.wait(30), "되돌리기를 풀지 않았다"
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(undo, "_hold_made_lines", pausing)
+    results: dict[str, Any] = {}
+
+    def undoing() -> None:
+        with SessionLocal() as work:
+            user = work.scalar(select(User).where(User.email == admin.email))
+            run = work.get(BundleRun, run_id)
+            assert user is not None and run is not None
+            try:
+                results["undo"] = undo.run_undo(work, user, run, apply=True).applied
+                work.commit()
+            except Exception as caught:  # 무엇이 났나를 아래에서 말한다(교착 등)
+                work.rollback()
+                results["undo"] = caught
+
+    def locking() -> None:
+        # 관계 파일 적용(`relations.hold_ends`) · 일괄 수정 · 병합(`_lock_for_rewrite`)처럼 —
+        # 여러 객체 줄을 id 차례로 한 문장에.
+        with SessionLocal() as work:
+            try:
+                work.execute(text("SET LOCAL lock_timeout = '20s'"))
+                results["other"] = list(
+                    work.scalars(
+                        select(ObjectInstance.id)
+                        .where(ObjectInstance.id.in_([y_id, x_id]))
+                        .order_by(ObjectInstance.id)
+                        .with_for_update(key_share=True)
+                    )
+                )
+                work.commit()
+            except Exception as caught:  # 교착이면 이쪽이 끊길 수 있다
+                work.rollback()
+                results["other"] = caught
+
+    first = threading.Thread(target=undoing)
+    second = threading.Thread(target=locking)
+    first.start()
+    try:
+        assert entered.wait(30), "되돌리기가 줄을 돌기 전 자리에 안 닿았다"
+        second.start()
+        waited = _blocked_or_done(db, second)
+    finally:
+        gate.set()
+        first.join(timeout=60)
+        if second.ident is not None:
+            second.join(timeout=60)
+    assert not first.is_alive() and not second.is_alive(), "끝나지 않았다"
+
+    # 교착이면 한쪽이 예외(`DeadlockDetected`)로 끝났다.
+    assert results["undo"] is True, repr(results["undo"])
+    assert results["other"] == [y_id, x_id], repr(results["other"])
+    assert waited, "다른 쓰기가 되돌리기가 쥔 줄을 기다려야 한다"
+    assert _edges(client, admin, tool, str(x_id)) == {"미국사"}
+    labels = {one["key"]: one["label"] for one in _rows(client, admin, tool)}
+    assert labels[y_key] == ("툴1" if y_key == "T-1" else "툴2"), labels
