@@ -374,7 +374,7 @@ def run(
     col_index = {key: j for j, key in enumerate(col_keys)}
     for (a, b), value in counts.items():
         table[row_index[a], col_index[b]] = value
-    labels = query.labels_for(db, built, [rows, cols], frame.cells)
+    labels = query.labels_for(db, built, [rows, cols], frame.cells, viewer=user)
     found_pairs = pairs(table, min_count)
     significant = sorted(
         (one for one in found_pairs if one.lift > 1 and one.q_value < 0.05),

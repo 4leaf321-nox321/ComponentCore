@@ -142,7 +142,7 @@ def given_labels(
         for one in wanted
         if one not in hidden
     ]
-    return query.labels_for(db, built, [name], cells)
+    return query.labels_for(db, built, [name], cells, viewer=user)
 
 
 def header(

@@ -189,7 +189,11 @@ def read(
             every[0], _end_of(every[-1], exposed, grain), grain, every
         )
     ahead = [when for when in every if timeline and when < timeline[0]]
-    labels = query.labels_for(db, built, [split], frame.cells) if split is not None else {}
+    labels = (
+        query.labels_for(db, built, [split], frame.cells, viewer=user)
+        if split is not None
+        else {}
+    )
     found = SeriesSet(
         axis=axis,
         grain=grain,

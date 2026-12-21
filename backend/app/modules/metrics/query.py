@@ -35,6 +35,7 @@ Python 에서 낸다 — 셀은 기록보다 수백 배 적고, 동적 창 함�
 from __future__ import annotations
 
 import re
+import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -50,7 +51,7 @@ from app.modules.metrics import spec as spec_module
 from app.modules.metrics import stay as stay_module
 from app.modules.metrics import visits as visits_module
 from app.modules.metrics.models import MetricDef, MetricRun, MetricValue
-from app.modules.objects import axes, conditions, paths
+from app.modules.objects import axes, conditions, paths, system
 from app.modules.objects.summary import METRIC_LABELS
 from app.shared.errors import AppError, code
 from app.shared.permissions import visible_owner_clause
@@ -972,8 +973,34 @@ def _rule_condition(conds: _Conds, dim: spec_module.Dim, value: str | None) -> N
             conds.put(f"f.{cond.field}.{cond.op}", cond.value, dim.name)
 
 
+def axis_labels(
+    db: Session, viewer: User | None, axis: axes.Axis, keys: list[str]
+) -> dict[str, str]:
+    """기준 값의 이름 — **보는 사람이 못 보는 객체**는 「(볼 수 없는 객체)」(SP ADR 0123 A6).
+
+    지표는 보는 사람 없이 짓는다(`compute.built_of` — 계산은 한 번이고 셀은 부서로 거른다).
+    그래서 참조 칸 · 이어진 것 기준의 이름표가 가리지 않았다 — 셀은 내 부서 기록인데 그 값이
+    가리키는 남의 부서 객체의 이름이 막대 이름으로 나갔다. 이름을 푼 뒤 한 번에 가린다(객체가
+    아닌 값 — 부서 · 타입 · 글자 — 은 객체 표에 없어 그대로다)."""
+    found = axes.labels(db, axis, keys)
+    ids: dict[uuid.UUID, str] = {}
+    for key in keys:
+        try:
+            ids[uuid.UUID(key)] = key
+        except ValueError:
+            continue
+    for one in system.hidden_objects(db, viewer, ids):
+        found[ids[one]] = system.HIDDEN_LABEL
+    return found
+
+
 def labels_for(
-    db: Session, built: spec_module.Built, names: list[str], cells: list[Cell]
+    db: Session,
+    built: spec_module.Built,
+    names: list[str],
+    cells: list[Cell],
+    *,
+    viewer: User | None,
 ) -> dict[str, dict[str, str]]:
     out: dict[str, dict[str, str]] = {}
     for name in names:
@@ -986,7 +1013,7 @@ def labels_for(
             if value is not None:
                 distinct.add(value)
         keys = sorted(distinct)[:MAX_LABELS]
-        found = axes.labels(db, dim.axis, keys)
+        found = axis_labels(db, viewer, dim.axis, keys)
         out[name] = {key: found.get(key, key) for key in keys}
     return out
 
@@ -1131,7 +1158,7 @@ def table(
             )
     cells, truncated = read(db, user, metric, ask)
     denominator = read_denominator(db, user, metric, built, ask)
-    labels = labels_for(db, built, ask.dims, cells)
+    labels = labels_for(db, built, ask.dims, cells, viewer=user)
     run = current_run(db, metric)
     before = closed_before(run, built.spec.settle_days)
     measure = built.spec.measure
@@ -1232,7 +1259,7 @@ def series(
     grain = built.time.grain
     cells, truncated = read(db, user, metric, ask)
     denominator = read_denominator(db, user, metric, built, ask)
-    labels = labels_for(db, built, ask.dims, cells)
+    labels = labels_for(db, built, ask.dims, cells, viewer=user)
     run = current_run(db, metric)
     before = closed_before(run, built.spec.settle_days)
     measure = built.spec.measure
@@ -1495,7 +1522,7 @@ def dim_values(
     )
     rows = db.execute(stmt).all()
     keys = [str(row.v) for row in rows if row.v is not None]
-    labels = axes.labels(db, dim.axis, keys[:MAX_LABELS])
+    labels = axis_labels(db, user, dim.axis, keys[:MAX_LABELS])
     values = [
         schemas.DimValueOut(
             value=row.v,

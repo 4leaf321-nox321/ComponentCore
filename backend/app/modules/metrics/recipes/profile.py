@@ -170,7 +170,7 @@ def run(
         overall = {one.dims.get(other.name): one.count for one in counts(ask, [other.name])}
         ranked = sorted(together, key=lambda one: -one.count)
         shown = ranked[:room]
-        labels = query.labels_for(db, built, [other.name], shown)
+        labels = query.labels_for(db, built, [other.name], shown, viewer=user)
         related.append(
             ProfileGroupOut(
                 dim=other.name,

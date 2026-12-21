@@ -366,7 +366,7 @@ def run(
         else:
             group.no += cell.count
     groups = list(by_levels.values())
-    labels = query.labels_for(db, built, factors, frame.cells)
+    labels = query.labels_for(db, built, factors, frame.cells, viewer=user)
     total_yes = sum(one.yes for one in groups)
     total_no = sum(one.no for one in groups)
     within = built.spec.visits.within_days if built.spec.visits is not None else 0

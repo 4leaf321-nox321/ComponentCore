@@ -34,7 +34,6 @@ from app.modules.metrics.recipes.schemas import (
     RecurrencePairOut,
     RecurrenceSignatureOut,
 )
-from app.modules.objects import axes
 
 NAME = "recurrence"
 LABEL = "재발"
@@ -171,10 +170,10 @@ def run(
     found.sort(key=lambda one: (-(one.rate or 0.0), one.generation))
 
     gen_names = _names(
-        db, gen_dim, {one for one in by_generation} | {p.predecessor for p in found}
+        db, user, gen_dim, {one for one in by_generation} | {p.predecessor for p in found}
     )
     sig_names = [
-        _names(db, dim, {sig[i] for one in found for sig in one.recurring})
+        _names(db, user, dim, {sig[i] for one in found for sig in one.recurring})
         for i, dim in enumerate(sig_dims)
     ]
 
@@ -285,7 +284,7 @@ def run(
     )
 
 
-def _names(db: Session, dim: spec_module.Dim, keys: set[str]) -> dict[str, str]:
+def _names(db: Session, user: User, dim: spec_module.Dim, keys: set[str]) -> dict[str, str]:
     wanted = sorted(keys)[: query.MAX_LABELS]
-    found = axes.labels(db, dim.axis, wanted) if wanted else {}
+    found = query.axis_labels(db, user, dim.axis, wanted) if wanted else {}
     return {key: found.get(key, key) for key in wanted}

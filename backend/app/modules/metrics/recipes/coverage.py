@@ -243,7 +243,11 @@ def run(
     # 기록 · 보는 사람의 눈으로 따라간 길에서 왔다).
     hidden = common.hidden_objects(db, user, roots) if root in ask.filters else set()
     labels = _labels(
-        db, dims, [*observed, *leaves, *(gap.combo for gap in found_gaps)], hidden=hidden
+        db,
+        user,
+        dims,
+        [*observed, *leaves, *(gap.combo for gap in found_gaps)],
+        hidden=hidden,
     )
 
     def named(combo: Sequence[str | None]) -> list[str]:
@@ -371,6 +375,7 @@ def run(
 
 def _labels(
     db: Session,
+    user: User,
     dims: Sequence[spec_module.Dim],
     combos: Sequence[Sequence[str | None]],
     *,
@@ -386,6 +391,6 @@ def _labels(
             if value is not None:
                 seen.add(value)
         keys = sorted(seen - hidden if i == 0 else seen)
-        found = axes.labels(db, dim.axis, keys[: query.MAX_LABELS]) if keys else {}
+        found = query.axis_labels(db, user, dim.axis, keys[: query.MAX_LABELS]) if keys else {}
         out.append({key: found.get(key, key) for key in keys})
     return out

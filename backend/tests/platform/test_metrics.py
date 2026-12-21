@@ -619,6 +619,55 @@ def test_보이는_부서의_셀만_더한다(client: TestClient, admin: Signed,
     assert {one["label"]: one["count"] for one in values} == {"소음": 5, "발열": 2, "누수": 1}
 
 
+def test_기준_값이_가리키는_못_보는_객체는_이름을_가린다(
+    client: TestClient, admin: Signed, manager: Signed
+) -> None:
+    """지표는 보는 사람 없이 지어 참조 칸 기준의 이름표가 가리지 않았다 — 셀은 내 부서
+    기록인데 그 값이 가리키는 남의 부서 객체의 이름이 막대 이름으로 나갔다(SP ADR 0123 A6)."""
+    other = client.post(
+        "/api/workspaces",
+        json={"slug": f"other-{uuid.uuid4().hex[:6]}", "name": "다른 팀"},
+        headers=admin.headers,
+    )
+    assert other.status_code == 201, other.text
+    maker = _make_type(client, admin, label="공급사")
+    secret = _make_object(
+        client, admin, maker, label="비밀 공급사", workspace_slug=other.json()["slug"]
+    )
+    ours = _make_object(client, admin, maker, label="우리 공급사")
+    case = _make_type(client, admin, label="기록", usage="log")
+    _prop(client, admin, case, "received", "접수일", data_type="date")
+    _prop(client, admin, case, "maker", "공급사", data_type="object_ref", ref_type_slug=maker)
+    for index, found in enumerate((secret, secret, ours)):
+        _make_object(
+            client,
+            admin,
+            case,
+            label=f"건{index}",
+            properties={"received": "2026-01-20", "maker": found["id"]},
+        )
+    metric = _define(
+        client,
+        admin,
+        source=case,
+        spec={
+            "measure": "count",
+            "time": {"address": "properties.received", "grain": "month"},
+            "dimensions": [{"name": "maker", "address": "properties.maker"}],
+        },
+    )
+
+    def counts(who: Signed) -> dict[str, int]:
+        cells = _read(client, who, metric["slug"], dims="maker")["cells"]
+        return {one["labels"]["maker"]: one["count"] for one in cells}
+
+    hidden = "(볼 수 없는 객체)"
+    assert counts(manager) == {hidden: 2, "우리 공급사": 1}
+    assert counts(admin) == {"비밀 공급사": 2, "우리 공급사": 1}
+    values = _read(client, manager, metric["slug"], "dims", name="maker")["values"]
+    assert {one["label"]: one["count"] for one in values} == {hidden: 2, "우리 공급사": 1}
+
+
 def test_두_번_세면_셀이_한_벌이고_실패하면_옛_값이_남는다(
     client: TestClient, admin: Signed
 ) -> None:

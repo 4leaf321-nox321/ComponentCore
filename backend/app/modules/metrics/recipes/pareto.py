@@ -192,7 +192,7 @@ def run(
     rows = [(cell, float(cell.measure(measure) or 0.0)) for cell in frame.cells]
     empties = [row for row in rows if row[0].dims.get(dim) is None]
     present = [row for row in rows if row[0].dims.get(dim) is not None or include_empty]
-    labels = query.labels_for(db, built, [dim], [cell for cell, _ in present])
+    labels = query.labels_for(db, built, [dim], [cell for cell, _ in present], viewer=user)
     present.sort(key=lambda row: (-row[1], query.label_of(labels, dim, row[0].dims.get(dim))))
     total = sum(value for _, value in present)
     found = concentration([value for _, value in present])
@@ -401,7 +401,11 @@ def _compare(
     # 비교 기간에만 나온 값은 지금 범위의 이름표에 없다 — 따로 푼다. 안 풀면 그 값이 이름
     # 대신 id 로 나갔다(2026-10-08). 셀에서 온 값이라 보이는 기록의 값이다.
     late = query.labels_for(
-        db, built, [dim], [cell for cell in cells if cell.dims.get(dim) not in first]
+        db,
+        built,
+        [dim],
+        [cell for cell in cells if cell.dims.get(dim) not in first],
+        viewer=user,
     )
     labels = {dim: {**late.get(dim, {}), **labels.get(dim, {})}}
     second: dict[str | None, float] = {}

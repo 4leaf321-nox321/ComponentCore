@@ -627,7 +627,7 @@ def scan(
     limit = max(1, min(top, SCAN_MAX))
     values = sorted(totals, key=lambda key: (-totals[key], key))[:limit]
     each = alpha / max(len(values), 1)
-    labels = query.labels_for(db, built, [by], frame.cells)
+    labels = query.labels_for(db, built, [by], frame.cells, viewer=user)
     names = common.given_labels(db, user, built, dim, (target, reference))
     items: list[SprtScanItemOut] = []
     skipped: list[str] = []

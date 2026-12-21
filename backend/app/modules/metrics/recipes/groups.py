@@ -305,6 +305,7 @@ def run(
             query.Cell({dim: row.key}, None, None, None, 0, 0, None, None, None)
             for row in shown
         ],
+        viewer=user,
     )
     for row in shown:
         row.label = query.label_of(labels, dim, row.key)
