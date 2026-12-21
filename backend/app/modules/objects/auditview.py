@@ -10,7 +10,8 @@
 
 - 관계 기록 — 보는 사람이 지금 못 보는 끝의 이름을 「(볼 수 없는 객체)」 로 바꾸고, 이름표
   (`target_label`)도 그 끝을 가린 모양으로 다시 짓는다. 이름표는 쓰는 자리마다 꼴이 달라
-  (「A -uses-> B」 · 「A · uses」 · 끝의 id) 이름만 덜어 낼 수 없다.
+  (「A -uses-> B」 · 「A · uses」 · 끝의 id) 이름만 덜어 낼 수 없다. 묶음 되돌리기가 남긴 끊은
+  선의 속성 · 근거(`removed`)는 뺀다 — 못 보는 끝과 이은 선은 「관련 객체」 에도 안 보인다.
 - 병합 기록 — 진 쪽을 못 보면 그 이름을 가린다.
 - 지우기 · 병합이 까닭에 걸린 객체의 이름을 박은 기록(「<지운 것> 을 삭제하면서 참조를 비움」 ·
   「<진 쪽> 을 <이긴 쪽> 에 합침」)은 걸린 객체를 못 보면 이름 없는 까닭으로
@@ -118,7 +119,7 @@ def _relation(
     ends = {side: _id(changes.get(side)) for side in ("src", "dst")}
     if not any(one in hidden for one in ends.values()):
         return None
-    out = dict(changes)
+    out = {key: value for key, value in changes.items() if key != "removed"}
     shown_ends: dict[str, str] = {}
     for side, one in ends.items():
         if one is not None and one in hidden:

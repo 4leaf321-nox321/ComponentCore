@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.objects.models import ObjectInstance
 from app.modules.workspaces.models import Workspace
-from tests.platform.conftest import Signed, notifications_of
+from tests.platform.conftest import Signed, bundle_import, finish_job, notifications_of
 from tests.platform.test_ontology import (
     _link,
     _make_object,
@@ -458,6 +458,64 @@ def test_참조를_비우고_지운_기록의_까닭은_못_보는_객체의_이
     ]
     assert "비밀사" not in json.dumps(updates(manager), ensure_ascii=False)
     assert [one["reason"] for one in updates(admin)] == ["비밀사 을 삭제하면서 참조를 비움"]
+
+
+def test_되돌리기가_끊은_선의_근거는_끝을_못_보는_사람의_변경_이력에_안_나온다(
+    client: TestClient, admin: Signed, manager: Signed, db: Session
+) -> None:
+    """묶음 되돌리기는 끊은 선의 속성 · 근거까지 기록에 남긴다(SP ADR 0123 E6). 못 보는 끝과
+    이은 선은 「관련 객체」 에도 안 보이므로, 그 근거도 변경 이력에서 뺀다."""
+    other = _other(db)
+    part = _make_type(client, admin, label="부품", key_policy="required")
+    kind = _make_relation(client, admin, "uses", label="씀")
+    mine = _make_object(client, admin, part, label="내 부품", key="P-1")
+    _make_object(client, admin, part, label="보이는 부품", key="P-2")
+    _hidden(client, admin, part, other, label="비밀 부품", key="S-1")
+    loaded = bundle_import(
+        client,
+        admin,
+        {
+            "relations": [
+                {
+                    "type_slug": part,
+                    "rows": [
+                        {
+                            "src": "P-1",
+                            "relation": kind,
+                            "dst": dst,
+                            "evidence_note": f"근거 {dst}",
+                        }
+                        for dst in ("P-2", "S-1")
+                    ],
+                }
+            ],
+            "apply": True,
+        },
+    )
+    assert loaded["applied"] is True, loaded
+    started = client.post(
+        f"/api/bundles/runs/{loaded['run_id']}/undo",
+        params={"apply": True},
+        headers=admin.headers,
+    )
+    assert started.status_code == 202, started.text
+    done = finish_job(client, admin, started.json())
+    assert done["status"] == "done" and done["result"]["applied"] is True, done
+
+    def removed(who: Signed) -> dict[str, Any]:
+        """끊은 기록 — 도착점 이름표로."""
+        return {
+            one["changes"]["dst_label"]: one["changes"]
+            for one in _entries(client, who, target_table="object_relations")
+            if one["action"] == "object.relation.remove"
+            and one["changes"].get("src") == mine["id"]
+        }
+
+    seen = removed(manager)
+    assert set(seen) == {"보이는 부품", HIDDEN}, seen
+    assert seen["보이는 부품"]["removed"]["evidence_note"] == "근거 P-2", seen
+    assert "removed" not in seen[HIDDEN], seen
+    assert removed(admin)["비밀 부품"]["removed"]["evidence_note"] == "근거 S-1"
 
 
 def test_변경_이력은_보이는_끝만_있는_기록을_그대로_낸다(

@@ -1994,7 +1994,7 @@ async def bundle_runs(ctx: Context, limit: int = 20) -> Any:
     """**넣은 판들** — 되돌릴 번호를 여기서 찾는다. 최근 것부터.
 
     적용한 묶음만 있다(미리 보기는 아무것도 안 바꾼다). `undoable` 이 거짓이면 되돌릴 수
-    없다 — 이미 되돌렸거나 보관 기간(30일)이 지나 기록을 지웠다."""
+    없다 — 이미 되돌렸거나, 보관 기간(30일)이 지나 기록을 지웠거나, 병합만 한 판이다."""
     return await _get(ctx, "/api/bundles/runs", {"limit": limit})
 
 
@@ -2007,9 +2007,10 @@ async def bundle_undo(ctx: Context, run_id: str, apply: bool = False) -> Any:
     `apply=True`(또는 `task_apply(job_id)`) 로 되돌린다. 스스로 되돌리지 않는다 — 되돌리기는
     남의 하루를 지우는 일일 수 있다.
 
-    되돌리지 않는 줄은 `unchanged` 로 이유가 적혀 온다: 그 사이 남이 고친 줄, 밖에서
-    가리키는 것이 생긴 객체, 합치기(참조를 옮긴 것이라 손으로 되돌린다). 그 목록도 함께
-    사람에게 보여 준다 — 「되돌렸다」 만 말하면 남은 것을 아무도 모른다."""
+    되돌리지 않는 줄은 `unchanged` 로 이유가 적혀 온다: 그 사이 남이 고친 객체 · 관계, 밖에서
+    가리키는 것이 생긴 객체, 다른 객체가 병합된 객체, 되살리면 식별자 · 유일 값이 다른 객체와
+    겹치거나 사라진 객체를 가리키게 되는 줄, 합치기(참조를 옮긴 것이라 손으로 되돌린다). 그
+    목록도 함께 사람에게 보여 준다 — 「되돌렸다」 만 말하면 남은 것을 아무도 모른다."""
     job = await _post(
         ctx, f"/api/bundles/runs/{_seg(run_id)}/undo", None, {"apply": str(apply).lower()}
     )
