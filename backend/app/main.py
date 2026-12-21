@@ -172,6 +172,10 @@ def register_platform() -> None:
     # **부서를 지울 때 첨부 · 객체가 목록에 뜬다.** 안 걸면 FK 가 RESTRICT 라 500 이 난다.
     extensions.register_workspace_reference(files_services.workspace_reference)
     extensions.register_workspace_reference(objects_services.workspace_reference)
+    # 데이터 소스(RESTRICT — DB 가 막는다)와 홈의 지표(CASCADE — 말없이 함께 사라진다)도
+    # 삭제 확인에 선다(SP ADR 0123 F11 · G6).
+    extensions.register_workspace_reference(datasources_services.workspace_reference)
+    extensions.register_workspace_reference(metrics_services.workspace_reference)
     # **부서를 통폐합할 때 자료를 넘기는 길.**
     extensions.register_workspace_content(objects_services.workspace_content)
     extensions.register_workspace_content(files_services.workspace_content)
