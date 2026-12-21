@@ -27,7 +27,7 @@ import json
 import logging
 import uuid
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -758,6 +758,47 @@ def decisions_page(
         )
     )
     return rows, total
+
+
+#: 가리는 법을 말하지 않은 종류(`Provider.shown_decisions` 가 없다)의 물음 — 시스템
+#: 관리자가 아닌 사람에게. 무엇을 박았는지 모르니 이름 없이 낸다(고른 값 이름 · 말은 비운다).
+UNSHOWN_QUESTION = (
+    "{label}의 판단: 볼 수 없는 객체의 이름이 들어 있을 수 있어 표시하지 않습니다."
+)
+
+
+def shown_decisions(
+    db: Session, user: User, rows: Sequence[ReviewDecision]
+) -> dict[uuid.UUID, registry.Shown]:
+    """결정 기록의 물음 · 고른 값 이름 · 말을 **보는 사람의 눈으로**(SP ADR 0123 N3) — 결정
+    id → 그 사람에게 보일 모양. 손댈 것이 있는 결정만 싣는다(나머지는 기록 그대로 낸다).
+
+    셋 다 정한 때의 이름을 박아 둔다(원래 자리가 처리되어 사라져도 읽히게) — 말은 정한 사람의
+    눈으로 지은 경고 · 거절 까닭이다. 결정 기록은 정한 사람 말고도 그 항목의 부서 관리자가
+    보는데, 그 이름의 객체가 그 관리자에게는 가려졌을 수 있다 — 병합에서 남긴 객체 · 지워진
+    대상과 대신 넣은 객체 · 별칭을 붙인 객체, 시스템 관리자가 별칭을 붙일 때 경고에 든 다른
+    부서 객체. 무엇을 가릴지는 그 종류의 제공자가 안다(`Provider.shown_decisions`) — 말하지
+    않은 종류는 이름 없이 낸다. 가리는 때는 기록할 때가 아니라 **볼 때**다(이름 변경 · 부서
+    이동을 따라간다).
+
+    시스템 관리자에게는 종류마다 묻지 않는다 — 못 볼 것이 없다."""
+    if user.is_system_admin or not rows:
+        return {}
+    by_kind: dict[str, list[ReviewDecision]] = {}
+    for one in rows:
+        by_kind.setdefault(one.kind, []).append(one)
+    out: dict[uuid.UUID, registry.Shown] = {}
+    for kind, group in by_kind.items():
+        provider = registry.get(kind)
+        if provider is not None and provider.shown_decisions is not None:
+            out.update(provider.shown_decisions(db, user, group))
+            continue
+        nameless = UNSHOWN_QUESTION.format(label=provider.label if provider else kind)
+        out.update(
+            (one.id, registry.Shown(question=nameless, choice_label="", message=""))
+            for one in group
+        )
+    return out
 
 
 @dataclass

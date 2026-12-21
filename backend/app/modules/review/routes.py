@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.modules.accounts.models import User
 from app.modules.review import registry, services
+from app.modules.review.models import ReviewDecision
 from app.modules.review.registry import Item
 from app.modules.review.schemas import (
     ReviewAccuracyLineOut,
@@ -369,6 +370,9 @@ def review_decisions(
         db, user, kind=kind, batch_id=batch, limit=capped, offset=offset
     )
     names = services.user_names(db, {one.decided_by_id for one in rows if one.decided_by_id})
+    # 물음 · 고른 값 이름 · 말은 정한 때의 객체 이름을 박아 둔다 — 보는 사람이 지금 못 보는
+    # 객체의 이름은 가린다(SP ADR 0123 N3).
+    shown = services.shown_decisions(db, user, rows)
     return ReviewDecisionPage(
         items=[
             ReviewDecisionOut(
@@ -377,17 +381,17 @@ def review_decisions(
                 kind=one.kind,
                 kind_label=_kind_label(one.kind),
                 item_id=one.item_id,
-                question=one.question,
+                question=_question(shown, one),
                 action=one.action,
                 choice=one.choice,
-                choice_label=one.choice_label,
+                choice_label=_choice_label(shown, one),
                 recommended=one.recommended,
                 confidence=one.confidence,
                 followed=one.followed,
                 mode=one.mode,
                 threshold=one.threshold,
                 status=one.status,
-                message=one.message,
+                message=_message(shown, one),
                 rows=one.rows,
                 undoable=one.undoable and one.undone_at is None,
                 undone_at=one.undone_at,
@@ -406,6 +410,22 @@ def review_decisions(
 def _kind_label(kind: str) -> str:
     provider = registry.get(kind)
     return provider.label if provider else kind
+
+
+def _question(shown: dict[uuid.UUID, registry.Shown], row: ReviewDecision) -> str:
+    """보는 사람에게 보일 물음 — 가린 것이 없으면 기록 그대로(`services.shown_decisions`)."""
+    found = shown.get(row.id)
+    return found.question if found is not None else row.question
+
+
+def _choice_label(shown: dict[uuid.UUID, registry.Shown], row: ReviewDecision) -> str:
+    found = shown.get(row.id)
+    return found.choice_label if found is not None else row.choice_label
+
+
+def _message(shown: dict[uuid.UUID, registry.Shown], row: ReviewDecision) -> str:
+    found = shown.get(row.id)
+    return found.message if found is not None else row.message
 
 
 def _rate(decided: int, followed: int) -> float | None:
@@ -490,6 +510,8 @@ def review_undo(
     counts: dict[str, Any] = {}
     for line in lines:
         counts[line.status] = counts.get(line.status, 0) + 1
+    # 결정 기록과 같은 물음 · 고른 값 이름 — 못 보는 객체의 이름은 가린다(SP ADR 0123 N3).
+    shown = services.shown_decisions(db, user, [line.decision for line in lines])
     return ReviewUndoOut(
         applied=payload.apply,
         batch_id=batch_id,
@@ -498,8 +520,8 @@ def review_undo(
             ReviewUndoLineOut(
                 decision_id=line.decision.id,
                 kind=line.decision.kind,
-                question=line.decision.question,
-                choice_label=line.decision.choice_label,
+                question=_question(shown, line.decision),
+                choice_label=_choice_label(shown, line.decision),
                 status=line.status,
                 message=line.message,
             )

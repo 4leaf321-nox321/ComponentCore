@@ -41,7 +41,7 @@ import json
 import re
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -76,6 +76,7 @@ from app.modules.review.registry import (
     Collected,
     Filters,
     Item,
+    Shown,
 )
 from app.modules.workspaces.models import Workspace
 from app.shared import audit
@@ -153,6 +154,29 @@ class _Editable:
             else:
                 self.seen[workspace_id] = None
         return self.seen[workspace_id]
+
+
+#: 별칭의 말(「「말」 은(는) 이미 X의 별칭입니다」) 안에서 못 보는 객체를 부르는 이름 — 그
+#: 자리는 「X의」 로 이어져 괄호 없이 쓴다.
+UNSEEN_HOLDER = "볼 수 없는 객체"
+
+
+def _unseen(db: Session, viewer: User, ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
+    """ids 중 보는 사람이 **지금 못 보는** 객체 — 가시성 밖(`system.hidden_objects`)이거나
+    객체 표에 없는 것(영구 삭제 — 그때 그 사람에게 보였는지 다시 확인할 수 없다).
+
+    결정 기록은 정한 때의 객체 이름을 물음 · 고른 값 이름 · 말에 박아 두고, 정한 사람 말고도
+    그 항목의 부서 관리자가 본다 — 그 이름을 가릴지가 이것이다(`Provider.shown_decisions`,
+    SP ADR 0123 N3)."""
+    wanted = set(ids)
+    if not wanted:
+        return set()
+    present: set[uuid.UUID] = set()
+    for part in chunks(sorted(wanted)):
+        present.update(
+            db.scalars(select(ObjectInstance.id).where(ObjectInstance.id.in_(part)))
+        )
+    return system.hidden_objects(db, viewer, present) | (wanted - present)
 
 
 def _ignored(db: Session, kind: str) -> set[tuple[str, str]]:
@@ -417,6 +441,142 @@ def undo_candidate(
     return True, message
 
 
+#: 별칭 후보의 처리 결과의 말 중 **다른 객체의 이름**이 드는 것 — 정한 사람의 눈으로
+#: 지었다. 붙인 뒤의 경고(`misses.plan_attach`: 「같은 타입의 「X」 의 이름(식별자)과
+#: 같습니다 …」)와, 그 사이 다른 객체가 그 별칭을 가져 거절된 말(「「말」 은(는) 이미 X의
+#: 별칭입니다 …」 — OBJECTS-114 · 80). **그 말을 바꾸면 이 정규식도 함께 바꾼다.** 이름에는
+#: 줄바꿈이 들 수 있다(이름 검사는 길이만 본다) — 그래서 re.S.
+_CANDIDATE_NAMED = (
+    re.compile(
+        r"(?P<head>같은 타입의 「)(?P<name>.+?)(?P<tail>」 의 이름\(식별자\)과 같습니다)",
+        re.S,
+    ),
+    re.compile(
+        r"(?P<head>「(?P<word>.+?)」 은(?:\(는\))? 이미 )(?P<name>.+?)(?P<tail>의 별칭입니다)",
+        re.S,
+    ),
+)
+
+
+def shown_candidates(
+    db: Session, viewer: User, decisions: Sequence[Any]
+) -> dict[uuid.UUID, Shown]:
+    """결정 기록을 보는 사람의 눈으로(SP ADR 0123 N3, `Provider.shown_decisions`) — 물음은 못
+    찾은 말뿐이고(찾은 사람이 친 말이라 남긴다), 고른 값 이름이 별칭을 추가한 객체다. 결정은
+    맨 위 추천의 부서에 적혀 그 부서 관리자가 보는데, 사람이 고른 것은 다른 부서의 객체일 수
+    있다 — 그 객체를 지금 못 보면 고른 값 이름을 「(볼 수 없는 객체)」 로.
+
+    말에는 정한 사람의 눈으로 지은 **다른 객체의 이름**이 든다(`_CANDIDATE_NAMED` — 시스템
+    관리자가 정하면 남의 부서 객체의 이름 그대로). 그 이름은 보는 사람이 지금 보는 객체 중 고른
+    객체와 같은 타입에서 붙인 말과 이름 · 식별자 · 별칭이 같은 것(경고 · 거절이 찾는 그 객체)의
+    이름일 때만 남기고, 아니면 「볼 수 없는 객체」 로 바꾼다 — 다시 찾을 수 없어도(고른 객체가
+    없다 · 그 뒤 이름이 바뀌었다) 가린다."""
+    chosen = {one.id: _uuid(one.choice) for one in decisions}
+    gone = _unseen(db, viewer, {one for one in chosen.values() if one is not None})
+    messages = _candidate_messages(db, viewer, decisions, chosen)
+    out: dict[uuid.UUID, Shown] = {}
+    for one in decisions:
+        label = system.HIDDEN_LABEL if chosen[one.id] in gone else one.choice_label
+        message = messages.get(one.id, one.message)
+        if (label, message) != (one.choice_label, one.message):
+            out[one.id] = Shown(question=one.question, choice_label=label, message=message)
+    return out
+
+
+def _candidate_messages(
+    db: Session,
+    viewer: User,
+    decisions: Sequence[Any],
+    chosen: dict[uuid.UUID, uuid.UUID | None],
+) -> dict[uuid.UUID, str]:
+    """말에 다른 객체의 이름이 든 결정만 — 결정 id → 보는 사람에게 보일 말(`shown_candidates`).
+    (고른 객체의 타입, 붙인 말)마다 그 말과 이름 · 식별자 · 별칭이 같은 객체를 한 번 찾는다."""
+    named = [
+        one
+        for one in decisions
+        if any(pattern.search(one.message) for pattern in _CANDIDATE_NAMED)
+    ]
+    if not named:
+        return {}
+    types: dict[uuid.UUID, uuid.UUID] = {}
+    picked_ids = {chosen[one.id] for one in named}
+    for part in chunks(sorted(one for one in picked_ids if one is not None)):
+        types.update(
+            db.execute(
+                select(ObjectInstance.id, ObjectInstance.type_id).where(
+                    ObjectInstance.id.in_(part)
+                )
+            )
+            .tuples()
+            .all()
+        )
+    asked: dict[uuid.UUID, tuple[uuid.UUID, str]] = {}
+    for one in named:
+        picked = chosen[one.id]
+        type_id = types.get(picked) if picked is not None else None
+        word = _attached_word(one)
+        if type_id is not None and word:
+            asked[one.id] = (type_id, word)
+    related: dict[tuple[uuid.UUID, str], list[tuple[uuid.UUID, str]]] = {}
+    for type_id, word in set(asked.values()):
+        # 경고가 찾는 같은 이름 · 식별자(`misses.plan_attach`)와 거절이 찾는 같은 별칭
+        # (`aliases.taken_by`) — 지운 것도 든다(그 뒤에 지웠어도 그때 그 객체다).
+        same_name = select(ObjectInstance.id, ObjectInstance.label).where(
+            ObjectInstance.type_id == type_id,
+            or_(
+                func.lower(ObjectInstance.label) == word.lower(),
+                func.lower(ObjectInstance.key) == word.lower(),
+            ),
+        )
+        same_alias = (
+            select(ObjectInstance.id, ObjectInstance.label)
+            .join(ObjectAlias, ObjectAlias.object_id == ObjectInstance.id)
+            .where(
+                ObjectAlias.type_id == type_id,
+                ObjectAlias.kind == aliases.HUMAN,
+                ObjectAlias.norm == compare_key(word),
+            )
+        )
+        related[(type_id, word)] = [
+            *db.execute(same_name).tuples(),
+            *db.execute(same_alias).tuples(),
+        ]
+    hidden = _unseen(
+        db, viewer, {object_id for rows in related.values() for object_id, _ in rows}
+    )
+    out: dict[uuid.UUID, str] = {}
+    for one in named:
+        key = asked.get(one.id)
+        rows = related[key] if key is not None else []
+        seen = {label for object_id, label in rows if object_id not in hidden}
+        out[one.id] = _renamed(one.message, seen)
+    return out
+
+
+def _attached_word(decision: Any) -> str:
+    """그 결정이 붙인(붙이려던) 말 — 처리 기록(`undo.value`), 없으면(거절) 거절의 말에서."""
+    value = str((decision.undo or {}).get("value") or "")
+    if value:
+        return value
+    held = _CANDIDATE_NAMED[1].search(decision.message)
+    return held["word"] if held is not None else ""
+
+
+def _renamed(message: str, seen: set[str]) -> str:
+    """말에 든 다른 객체의 이름 중 `seen`(보는 사람이 지금 보는 것의 이름)에 없는 것을 「볼 수
+    없는 객체」 로 — 이미 그 말이면 그대로."""
+
+    def one(found: re.Match[str]) -> str:
+        name = found["name"]
+        if name in (UNSEEN_HOLDER, "다른 객체") or name in seen:
+            return found[0]
+        return f"{found['head']}{UNSEEN_HOLDER}{found['tail']}"
+
+    for pattern in _CANDIDATE_NAMED:
+        message = pattern.sub(one, message)
+    return message
+
+
 ALIAS_CANDIDATE = registry.Provider(
     kind="alias_candidate",
     label="별칭 후보",
@@ -428,6 +588,7 @@ ALIAS_CANDIDATE = registry.Provider(
     check=check_candidate,
     apply=apply_candidate,
     undo=undo_candidate,
+    shown_decisions=shown_candidates,
     maintenance_keys=("alias_candidates",),
     order=10,
 )
@@ -683,6 +844,64 @@ def undo_alias(db: Session, user: User, data: dict[str, Any], apply: bool) -> tu
     return True, f"「{value}」 을(를) {owner.label}의 별칭으로 되살림(검수 대기)"
 
 
+#: 검수 대기 별칭의 결정 기록 — 물음의 별칭과 이름이 모두 그 객체의 것이라 가릴 때는 둘 다
+#: 뺀다.
+ALIAS_HIDDEN_QUESTION = (
+    "검수 대기 별칭의 판단: 볼 수 없는 객체의 별칭이라 별칭과 이름을 표시하지 않습니다."
+)
+ALIAS_GONE_QUESTION = (
+    "검수 대기 별칭의 판단: 그 별칭을 지금 찾을 수 없어 별칭과 객체의 이름을 표시하지 "
+    "않습니다."
+)
+#: 처리 결과의 말 중 별칭이 드는 것 — 그 줄만 막힌 까닭(`aliases.review`: 「「앤시스」: 부서
+#: 관리자만 할 수 있습니다.」). 물음을 이름 없이 낼 때 앞의 별칭을 뗀다(뒤는 이름 없는 말이다).
+_ALIAS_REFUSED = re.compile(r"^「.*」: ", re.S)
+
+
+def shown_aliases(
+    db: Session, viewer: User, decisions: Sequence[Any]
+) -> dict[uuid.UUID, Shown]:
+    """결정 기록을 보는 사람의 눈으로(SP ADR 0123 N3, `Provider.shown_decisions`) — 물음에
+    별칭과 그 객체의 이름이 든다(「「앤시스」 이(가) Ansys의 별칭이 맞나요?」). 둘 다 그 객체의
+    것이라 지금 못 보면(그 뒤에 다른 부서로 옮겨 갔으면) 물음을 이름 없이. 고른 값 이름은
+    「확인」 · 「삭제」 라 그대로.
+
+    객체는 처리 기록(`undo.object_id`)에서, 없으면(막힌 결정) 그 별칭에서 찾는다 — 별칭도
+    지금 없으면 무엇이었는지 확인할 수 없어 이름 없이. 물음을 이름 없이 낼 때는 말의 앞에 붙은
+    그 별칭(`_ALIAS_REFUSED` — 그 줄만 막힌 까닭)도 뗀다."""
+    owners: dict[uuid.UUID, uuid.UUID | None] = {
+        one.id: _uuid(str((one.undo or {}).get("object_id") or "")) for one in decisions
+    }
+    asked = {
+        one.id: alias_id
+        for one in decisions
+        if owners[one.id] is None and (alias_id := _uuid(one.item_id)) is not None
+    }
+    found: dict[uuid.UUID, uuid.UUID] = {}
+    for part in chunks(sorted(set(asked.values()))):
+        found.update(
+            db.execute(
+                select(ObjectAlias.id, ObjectAlias.object_id).where(ObjectAlias.id.in_(part))
+            )
+            .tuples()
+            .all()
+        )
+    for decision_id, alias_id in asked.items():
+        owners[decision_id] = found.get(alias_id)
+    gone = _unseen(db, viewer, {one for one in owners.values() if one is not None})
+    out: dict[uuid.UUID, Shown] = {}
+    for one in decisions:
+        owner = owners[one.id]
+        if owner is not None and owner not in gone:
+            continue
+        out[one.id] = Shown(
+            question=ALIAS_GONE_QUESTION if owner is None else ALIAS_HIDDEN_QUESTION,
+            choice_label=one.choice_label,
+            message=_ALIAS_REFUSED.sub("", one.message, count=1),
+        )
+    return out
+
+
 ALIAS_REVIEW = registry.Provider(
     kind="alias_review",
     label="검수 대기 별칭",
@@ -693,6 +912,7 @@ ALIAS_REVIEW = registry.Provider(
     check=check_alias,
     apply=apply_alias,
     undo=undo_alias,
+    shown_decisions=shown_aliases,
     maintenance_keys=("quality_alias_pending",),
     order=20,
 )
@@ -874,7 +1094,7 @@ def collect_duplicates(db: Session, user: User, flt: Filters) -> Collected:
                 Item(
                     kind="duplicate",
                     id=item_id,
-                    question=f"「{winner.label}」 {len(members)}개를 하나로 병합할까요?",
+                    question=_duplicate_question(winner.label, len(members)),
                     evidence=[
                         f"{object_type.label} — 이름을 정규화하면 같음",
                         *(
@@ -1007,6 +1227,81 @@ def undo_ignore_only(
     return False, "복원할 수 없는 결정입니다."
 
 
+def _duplicate_question(name: str, count: int | str) -> str:
+    """병합 후보의 물음 — 결정 기록이 이름을 가릴 때(`shown_duplicates`)도 이 모양으로
+    짓는다."""
+    return f"「{name}」 {count}개를 하나로 병합할까요?"
+
+
+#: 기록된 병합 후보의 물음 — 이름만 가리고 수는 남긴다(`_duplicate_question` 의 모양).
+_DUPLICATE_ASKED = re.compile(
+    r"^「(?P<name>.*)」 (?P<count>[\d,]+)개를 하나로 병합할까요\?$", re.S
+)
+#: 기록된 물음이 그 모양이 아니면(잘렸거나 옛 모양) — 이름 없이.
+DUPLICATE_HIDDEN_QUESTION = "병합 후보의 판단: 볼 수 없는 객체라 이름을 표시하지 않습니다."
+#: 처리 결과의 말 중 객체의 이름이 드는 것 — 진 쪽을 가리키는 것이 많아 병합을 작업으로 보낸
+#: 거절(`lifecycle._require_inline` 의 OBJECTS-96: 「{진 쪽}을(를) 가리키는 것이 …건을 넘어
+#: 합치기을(를) 작업으로 돌립니다 — POST /api/objects/{타입}/{id}/merge/job.」). 일부만 병합한
+#: 말(「N개만 병합 — 나머지는 막힘: …」)의 뒤에도 선다. 그 객체는 경로의 id 로 다시 찾는다.
+#: **그 말을 바꾸면 이 정규식도 함께 바꾼다.**
+_INLINE_NAMED = re.compile(
+    r"^(?P<head>(?:[\d,]+개만 병합 — 나머지는 막힘: )?)(?P<name>.*?)"
+    r"(?P<tail>을\(를\) 가리키는 것이 [\d,]+건을 넘어 \S+을\(를\) 작업으로 돌립니다 — "
+    r"POST /api/objects/[^/\s]+/(?P<id>[0-9a-f-]{36})/merge/job\.)",
+    re.S,
+)
+
+
+def shown_duplicates(
+    db: Session, viewer: User, decisions: Sequence[Any]
+) -> dict[uuid.UUID, Shown]:
+    """결정 기록을 보는 사람의 눈으로(SP ADR 0123 N3, `Provider.shown_decisions`) — 물음에
+    남길 것으로 추천한 객체(`recommended`)의 이름이, 고른 값 이름에 사람이 남긴
+    객체(`choice`)의 이름이 든다. 결정은 추천한 객체의 부서에 적혀 그 부서 관리자가 보는데,
+    부서를 넘는 병합이면 사람이 남긴 것은 다른 부서의 객체일 수 있다 — 지금 못 보는 쪽만
+    「(볼 수 없는 객체)」 로 가린다(물음의 객체 수는 남긴다 — 이름은 아니다). 말에 진 쪽의
+    이름이 든 거절 까닭(`_INLINE_NAMED`)도 그 객체를 못 보면 이름만 가린다."""
+    winners = {one.id: _uuid(one.recommended or "") for one in decisions}
+    kept = {one.id: _uuid(one.choice) for one in decisions}
+    inline = {one.id: _INLINE_NAMED.match(one.message) for one in decisions}
+    named = {
+        decision_id: _uuid(found["id"])
+        for decision_id, found in inline.items()
+        if found is not None
+    }
+    gone = _unseen(
+        db,
+        viewer,
+        {
+            one
+            for one in (*winners.values(), *kept.values(), *named.values())
+            if one is not None
+        },
+    )
+    out: dict[uuid.UUID, Shown] = {}
+    for one in decisions:
+        question, label, message = one.question, one.choice_label, one.message
+        winner = winners[one.id]
+        if winner is None or winner in gone:
+            asked = _DUPLICATE_ASKED.match(one.question)
+            question = (
+                _duplicate_question(system.HIDDEN_LABEL, asked["count"])
+                if asked
+                else DUPLICATE_HIDDEN_QUESTION
+            )
+        if kept[one.id] in gone:
+            label = system.HIDDEN_LABEL
+        found = inline[one.id]
+        if found is not None and (named[one.id] is None or named[one.id] in gone):
+            message = (
+                f"{found['head']}{system.HIDDEN_LABEL}{found['tail']}"
+                f"{one.message[found.end() :]}"
+            )
+        if (question, label, message) != (one.question, one.choice_label, one.message):
+            out[one.id] = Shown(question=question, choice_label=label, message=message)
+    return out
+
+
 DUPLICATE = registry.Provider(
     kind="duplicate",
     label="병합 후보",
@@ -1017,6 +1312,7 @@ DUPLICATE = registry.Provider(
     check=check_duplicate,
     apply=apply_duplicate,
     undo=undo_ignore_only,
+    shown_decisions=shown_duplicates,
     undo_note="병합은 복원할 수 없습니다 — 지는 쪽은 「병합됨」 으로 남고 참조 · 관계 · "
     "별칭이 옮겨 갑니다. 무시만 복원합니다.",
     maintenance_keys=("quality_duplicate",),
@@ -1293,10 +1589,7 @@ def collect_broken_refs(db: Session, user: User, flt: Filters) -> Collected:
             Item(
                 kind="broken_ref",
                 id=item_id,
-                question=(
-                    f"「{field_label}」 칸 {int(count):,}건이 지워진 「{dead_label}」 을(를) "
-                    "가리킵니다 — 무엇으로 바꿀까요?"
-                ),
+                question=_ref_question(field_label, f"{int(count):,}", dead_label),
                 evidence=evidence,
                 choices=[
                     *choices,
@@ -1835,6 +2128,63 @@ def undo_broken_ref(
     return True, message
 
 
+def _ref_question(field_label: str, count: str, dead_label: str) -> str:
+    """지워진 것을 가리키는 칸의 물음 — 결정 기록이 이름을 가릴 때(`shown_broken_refs`)도 이
+    모양으로 짓는다."""
+    return (
+        f"「{field_label}」 칸 {count}건이 지워진 「{dead_label}」 을(를) 가리킵니다 — "
+        "무엇으로 바꿀까요?"
+    )
+
+
+#: 기록된 물음 — 지워진 것의 이름만 가리고 칸 이름 · 줄 수는 남긴다(`_ref_question` 의 모양).
+_REF_ASKED = re.compile(
+    r"^「(?P<field>.*?)」 칸 (?P<count>[\d,]+)건이 지워진 「(?P<dead>.*)」 을\(를\) "
+    r"가리킵니다 — 무엇으로 바꿀까요\?$",
+    re.S,
+)
+#: 기록된 물음이 그 모양이 아니면(잘렸거나 옛 모양) — 이름 없이.
+REF_HIDDEN_QUESTION = (
+    "지워진 것을 가리키는 칸의 판단: 볼 수 없는 객체라 이름을 표시하지 않습니다."
+)
+
+
+def shown_broken_refs(
+    db: Session, viewer: User, decisions: Sequence[Any]
+) -> dict[uuid.UUID, Shown]:
+    """결정 기록을 보는 사람의 눈으로(SP ADR 0123 N3, `Provider.shown_decisions`) — 물음에
+    지워진 대상(항목 id 의 `dst`)의 이름이, 고른 값 이름에 대신 넣은 객체(`choice`)의 이름이
+    든다. 결정은 그 칸을 가진 줄의 부서에 적혀 그 부서 관리자가 보는데, 지워진 대상도 대신 넣은
+    것도 다른 부서의 객체일 수 있다 — 지금 못 보는 쪽만 「(볼 수 없는 객체)」 로 가린다(칸
+    이름 · 줄 수는 남긴다). 「비움」 · 「무시」 는 그대로."""
+    dead: dict[uuid.UUID, uuid.UUID | None] = {}
+    for one in decisions:
+        parsed = _parse_ref_id(one.item_id)
+        dead[one.id] = parsed[2] if parsed is not None else None
+    put = {one.id: _uuid(one.choice) for one in decisions}
+    gone = _unseen(
+        db,
+        viewer,
+        {one for one in (*dead.values(), *put.values()) if one is not None},
+    )
+    out: dict[uuid.UUID, Shown] = {}
+    for one in decisions:
+        question, label = one.question, one.choice_label
+        target = dead[one.id]
+        if target is None or target in gone:
+            asked = _REF_ASKED.match(one.question)
+            question = (
+                _ref_question(asked["field"], asked["count"], system.HIDDEN_LABEL)
+                if asked
+                else REF_HIDDEN_QUESTION
+            )
+        if put[one.id] in gone:
+            label = system.HIDDEN_LABEL
+        if (question, label) != (one.question, one.choice_label):
+            out[one.id] = Shown(question=question, choice_label=label, message=one.message)
+    return out
+
+
 BROKEN_REF = registry.Provider(
     kind="broken_ref",
     label="지워진 것을 가리키는 칸",
@@ -1847,6 +2197,7 @@ BROKEN_REF = registry.Provider(
     check=check_broken_ref,
     apply=apply_broken_ref,
     undo=undo_broken_ref,
+    shown_decisions=shown_broken_refs,
     maintenance_keys=("quality_broken_ref",),
     order=40,
 )
