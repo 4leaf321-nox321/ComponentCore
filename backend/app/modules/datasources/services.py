@@ -54,6 +54,7 @@ from app.modules.ontology.models import ObjectType, PropertyDef, RelationType
 from app.modules.tasks import services as job_services
 from app.modules.tasks.models import Job
 from app.shared import audit, extensions, singleton
+from app.shared.batches import any_of
 from app.shared.batches import chunks as id_batches
 from app.shared.errors import AppError, Conflict, code
 from app.shared.permissions import require_owner_edit
@@ -91,6 +92,8 @@ RESUME_EDGES = "_resume_relations"
 #: 중지시킨 것만** 되살리려고. `_` 로 시작하는 키는 이력 · 알림이 칸으로 안 읽는다
 #: (`history.py`).
 MARK = "_datasource"
+#: 글자 안의 NUL — DB 가 받지 않는다(식별자 · 기록에서 걸러 낸다).
+NUL = "\x00"
 #: 칸 대응의 target 으로 쓸 수 있는 고정 자리.
 FIXED_TARGETS = ("key", "label", "description", "alias", "status")
 
@@ -1139,8 +1142,11 @@ def _sync_body(
 
     # **무덤은 대응을 타지 않는다** — 값이 비어 있어서 「이름이 없다」 로 거절될 뿐이다.
     # 가르고 나서 각자의 길로 보낸다.
-    graves = [one for one in fetched.rows if one.get(fetchers.CORE_DELETED)]
-    alive = [one for one in fetched.rows if not one.get(fetchers.CORE_DELETED)]
+    # 무덤 표시가 **분명한 참**인 행만 무덤이다(`fetchers.deleted_mark`, SP ADR 0123 D1) —
+    # 읽지 못한 값은 산 행으로 보고 그 까닭을 기록에 남긴다.
+    graves = [one for one in fetched.rows if fetchers.is_deleted(one)]
+    alive = [one for one in fetched.rows if not fetchers.is_deleted(one)]
+    notes.extend(_unread_marks(alive))
     # **같은 키를 지웠다 다시 만들면** 한 증분에 무덤과 산 행이 함께 온다 — 산 것이 이긴다.
     # 무덤을 그대로 두면 방금 산 행으로 고친 객체를 `_bury` 가 사용 중지했다(2026-10-08).
     living = {compare_key(_text(odata.pick(one, mapping.external_key))) for one in alive}
@@ -1232,10 +1238,30 @@ def _sync_body(
     revive = _revivable(db, object_type, source, mapped)
     # 끊김을 기억해 이을 수 있으면 화면에 「끊김」 으로 알리지 않는다 — 적용을 막는 표시다.
     truncated = fetched.truncated and not resumable
+    # 이번에 온 것 — 바깥 식별자로(「이번에 안 온 것을 사용 중지」 를 켰을 때 견준다).
+    seen_norms = {compare_key(one.external_id) for one in mapped if not one.error}
 
     if not apply or not ok:
         if revive:
             counts["revived"] = len(revive)
+        if not truncated:
+            # **사용 중지할 것도 미리 센다** — 삭제 표식 · 안 온 것을 적용과 같은 규칙으로
+            # 고른다. 계획에 안 나오면 사람은 적용하고 나서야 몇 건이 중지됐는지 안다.
+            planned_gone = _gone(
+                db,
+                object_type,
+                source,
+                graves,
+                mapping.external_key,
+                seen=seen_norms if source.deprecate_missing else None,
+                seen_ids={one.object_id for one in plan_rows if one.object_id is not None},
+                arriving=counts.get("create", 0) + len(revive),
+            )
+            if planned_gone.count:
+                counts["deprecated"] = planned_gone.count
+            if planned_gone.held_back:
+                counts["gone_held_back"] = planned_gone.held_back
+                notes.append(_held_back_note(planned_gone, planned=True))
         if wants_relations(source):
             # **선도 미리 세어 본다** — 계획에 객체만 나오면 사람은 선이 올 줄 모른다.
             edge_counts, edge_errors, edges_ok = _relations_or_note(
@@ -1331,18 +1357,25 @@ def _sync_body(
             db.commit()
             return SyncResult(run=run, plan_rows=plan_rows, truncated=truncated)
 
-    # 이번에 온 것 — 바깥 식별자로도, 객체로도(합친 객체는 식별자 하나만 와도 온 것이다).
-    seen_norms = {compare_key(one.external_id) for one in mapped if not one.error}
+    # 이번에 온 것 — 바깥 식별자로도(`seen_norms`), 객체로도(합친 객체는 식별자 하나만 와도
+    # 온 것이다).
     seen_ids = {one.object_id for one in applied_rows if one.object_id is not None}
     seen_ids |= {one.object_id for one in merged_rows if one.object_id is not None}
     revived = _revive(db, actor, object_type, source, revive)
-    deprecated = _bury(db, actor, object_type, source, graves, mapping.external_key)
-    held_back = 0
-    if source.deprecate_missing:
-        more, held_back = _deprecate_missing(
-            db, actor, object_type, source, seen_norms, seen_ids
-        )
-        deprecated += more
+    # 되살린 것을 DB 에 실어 둔다 — 세션이 저절로 flush 하지 않아(autoflush 꺼짐), 아래
+    # 고르기가 방금 되살린 것을 「쓰는 것」 으로 세지 못한다.
+    db.flush()
+    gone = _gone(
+        db,
+        object_type,
+        source,
+        graves,
+        mapping.external_key,
+        seen=seen_norms if source.deprecate_missing else None,
+        seen_ids=seen_ids,
+    )
+    deprecated = _bury(db, actor, object_type, source, gone)
+    held_back = gone.held_back
 
     # **선은 객체 뒤에** — 선은 양 끝이 있어야 선다. 같은 실행 · 같은 트랜잭션이다.
     edge_counts = {}
@@ -1368,12 +1401,7 @@ def _sync_body(
 
     warnings: list[str] = []
     if held_back:
-        warnings.append(
-            f"바깥에서 한꺼번에 {held_back}건이 오지 않았습니다 — 이 소스가 넣어 쓰는 것의 "
-            "절반이 넘거나 전부라 사용 중지하지 않았습니다(받은 행은 반영했습니다). 바깥 "
-            "표의 필터 · 권한 · 쪽 넘김을 확인하세요. 정말 사라진 것이면 객체 화면에서 골라 "
-            "사용 중지하세요 — 그 뒤로는 멈추지 않습니다."
-        )
+        warnings.append(_held_back_note(gone, planned=False))
     run.status = "failed" if relations_failed or held_back else "ok"
     run.applied = True
     run.counts = {
@@ -2067,8 +2095,8 @@ def _sync_relations(
                 "받은 차례에 상대에 없는 선(이 소스가 이은 것만)을 끊습니다."
             )
 
-    rows = [_edge_row(one) for one in got.rows if not one.get(fetchers.CORE_DELETED)]
-    gone = [one for one in got.rows if one.get(fetchers.CORE_DELETED)]
+    rows = [_edge_row(one) for one in got.rows if not fetchers.is_deleted(one)]
+    gone = [one for one in got.rows if fetchers.is_deleted(one)]
     if source.subscription_id is not None:
         rows, gone = _known_kinds(db, rows, gone, errors)
     # **기다리던 선을 다시 싣는다**(끝점이 지난번에 없었다). 이번에 같은 선이 다시 왔으면 새
@@ -2419,112 +2447,187 @@ def _actor(db: Session, user: User | None) -> User:
     return found
 
 
-def _bury(
-    db: Session,
-    actor: User,
-    object_type: ObjectType,
-    source: DataSource,
-    graves: list[dict[str, Any]],
-    external_key: str,
-) -> int:
-    """상대에서 **사라진 것**을 이쪽에서 사용 중지로.
-
-    지우지 않는 이유는 한 건씩 지울 때와 같다 — 이 객체를 가리키는 참조와 첨부가 밖에
-    남아 있다. 「그만 쓴다」 는 상태로 두면 가리키던 화면이 빈 칸이 되지 않는다.
-
-    합쳐져서 사라진 것(`merged_into`)은 **이긴 쪽을 기록에 적는다** — 나중에 「이건 왜
-    중지됐지」 를 물으면 답이 있어야 한다.
-    """
-    if not graves:
-        return 0
-    kind = aliases.source_kind(source.slug)
-    wanted = {compare_key(_text(one.get(external_key))) for one in graves}
-    wanted.discard("")
-    if not wanted:
-        return 0
-    rows = db.execute(
-        select(ObjectInstance, ObjectAlias.norm)
-        .join(ObjectAlias, ObjectAlias.object_id == ObjectInstance.id)
-        .where(
-            ObjectAlias.kind == kind,
-            ObjectAlias.norm.in_(wanted),
-            ObjectInstance.type_id == object_type.id,
-            ObjectInstance.deleted_at.is_(None),
-            ObjectInstance.status == "active",
-        )
-    )
-    merged_of = {
-        compare_key(_text(one.get(external_key))): _text(one.get("merged_into"))
-        for one in graves
-    }
-    count = 0
-    for row, norm in rows:
-        row.status = "deprecated"
-        count += 1
-        winner = merged_of.get(norm) or ""
-        audit.record(
-            db,
-            action="object.update",
-            actor=actor,
-            target_table="objects",
-            target_id=row.id,
-            target_label=f"{object_type.slug}:{row.label}",
-            workspace_id=row.owner_workspace_id,
-            changes={"status": {"before": "active", "after": "deprecated"}},
-            reason=(
-                f"{source.name} 에서 「{winner}」 에 합쳐져 사용 중지로 표시"
-                if winner
-                else f"{source.name} 에서 지워져 사용 중지로 표시"
-            ),
-        )
-    return count
-
-
 #: 한 번에 이보다 많이(이 소스가 넣어 쓰는 것의 비율) 안 오면 사용 중지하지 않고 멈춘다 —
 #: RA 보고서의 「원본에서 내려감」 과 같은 무늬(`ra_reports.GONE_LIMIT`). 바깥이 한 번 빈
 #: 응답이나 일부만 주면(필터 · 권한이 바뀜, 쪽 넘김 설정이 틀림) 이 소스가 넣은 것 전부가 사용
 #: 중지됐다 — 그리고 그것을 되돌리는 길은 다시 온 행이 아니었다(상태를 대응하지 않는 소스).
+#: 삭제 표식으로 사용 중지할 것도 함께 센다(`_gone`).
 GONE_LIMIT = ra_reports.GONE_LIMIT
 #: 그 비율을 보지 않는 작은 수 — 몇 건짜리 표에서 둘이 빠지는 것은 정상이다.
 GONE_FLOOR = ra_reports.GONE_FLOOR
 
 
-def _deprecate_missing(
+@dataclass
+class Gone:
+    """이번 차례에 사용 중지할 객체 — 삭제 표식으로 온 것과, 켰으면 이번에 안 온 것.
+
+    고르기(`_gone`)와 바꾸기(`_bury`)를 나눈 것은 **계획도 같은 수를 보이게** 하려고다 —
+    계획에 안 나오면 사람은 적용하고 나서야 몇 건이 중지됐는지 안다. **객체 id 만 든다** —
+    계획은 수만 보이고, 적용이 사용 중지할 것만 객체로 읽는다(`_bury`). SP ADR 0123 D1."""
+
+    deleted: dict[uuid.UUID, str] = field(default_factory=dict)
+    """객체 id → 합쳐진 곳(삭제 표식의 `merged_into`, 없으면 빈 값)."""
+    missing: list[uuid.UUID] = field(default_factory=list)
+    held_deleted: int = 0
+    """한꺼번에 너무 많아(`too_many_gone`) 멈췄을 때 사용 중지하지 않은 수 — 삭제 표식 쪽."""
+    held_missing: int = 0
+    """같은 것 — 안 온 쪽."""
+
+    @property
+    def count(self) -> int:
+        return len(self.deleted) + len(self.missing)
+
+    @property
+    def held_back(self) -> int:
+        return self.held_deleted + self.held_missing
+
+
+def _gone(
+    db: Session,
+    object_type: ObjectType,
+    source: DataSource,
+    graves: list[dict[str, Any]],
+    external_key: str,
+    *,
+    seen: set[str] | None,
+    seen_ids: set[uuid.UUID],
+    arriving: int = 0,
+) -> Gone:
+    """이번 차례에 사용 중지할 것을 **고르기만** 한다 — 계획과 적용이 같은 규칙으로 부른다.
+
+    - **삭제 표식**: 바깥이 지웠다고 보낸 행의 외부 식별자를 쥔 이 타입의 쓰는 객체. 이번에
+      산 행으로 온 객체(`seen_ids`)는 뺀다 — 사람이 합친 객체는 이 소스의 외부 식별자를 둘
+      갖고, 하나가 산 행으로 오면 산 것이 이긴다(같은 키의 무덤과 산 행처럼).
+    - **안 온 것**(`seen` 을 주면 — 「이번에 안 온 것을 사용 중지」 를 켰다): 이 소스가 남긴
+      쓰는 객체 중 이번에 안 온 것. 사람이 만든 것은 안 건드린다. **객체로 센다** — 합친
+      객체는 식별자 하나만 와도 온 것이고, 이번에 넣은 객체(`seen_ids`)도 온 것이다(외부
+      식별자가 바뀐 행은 옛 값으로는 안 맞는다). 삭제 표식으로 고른 것은 빼 **한 번만**
+      적는다 — 삭제 표식의 행은 산 행이 아니라 「안 온 것」 에도 들어, 같은 객체를 두 번
+      중지로 적고 두 번 셌다.
+
+    **형제 코어가 아니면 둘을 합쳐, 한꺼번에 너무 많을 때 멈춘다**(`too_many_gone`) — 원천이
+    산 행까지 삭제 표식을 참으로 보내면 그 소스의 객체가 전부 사용 중지됐다. 따로 보면 반씩
+    나뉜 대량 실종이 둘 다 문턱 아래로 지나간다. 형제 코어의 삭제 표식은 멈추지 않는다 —
+    지난번 이후 지워진 것만 오고(한 건짜리 타입에서 그 한 건이 지워지는 것도 정상이다),
+    봉투의 참/거짓이라 잘못 읽힐 일도 없다. 멈추면 그 표식은 다시 오지 않아(시계가 넘어간다)
+    영영 사용 중지되지 않는다.
+
+    문턱의 바탕 수는 이 소스와 연결된 쓰는 객체다. 적용 때는 이번에 새로 만든 것 · 되살린
+    것이 이미 들어 있다 — 계획은 그 수를 `arriving` 으로 더해 적용과 같은 판단을 보인다.
+    """
+    kind = aliases.source_kind(source.slug)
+    mine = (
+        ObjectAlias.kind == kind,
+        ObjectInstance.type_id == object_type.id,
+        ObjectInstance.deleted_at.is_(None),
+        ObjectInstance.status == "active",
+    )
+    merged_of: dict[str, str] = {}
+    for one in graves:
+        norm = compare_key(_text(one.get(external_key)))
+        # NUL 이 든 식별자는 쥔 객체가 있을 수 없다(저장되지 않는다) — DB 에 물으면 질의째
+        # 거절된다.
+        if norm and NUL not in norm:
+            merged_of[norm] = _text(one.get("merged_into"))
+    deleted: dict[uuid.UUID, str] = {}
+    for batch in id_batches(sorted(merged_of)):
+        for object_id, norm in db.execute(
+            select(ObjectInstance.id, ObjectAlias.norm)
+            .join(ObjectAlias, ObjectAlias.object_id == ObjectInstance.id)
+            .where(*mine, any_of(ObjectAlias.norm, batch))
+        ).tuples():
+            if object_id not in seen_ids:
+                deleted.setdefault(object_id, merged_of.get(norm) or "")
+    out = Gone(deleted=deleted)
+    held = 0
+    if seen is not None:
+        objects: dict[uuid.UUID, None] = {}
+        present: set[uuid.UUID] = set()
+        for object_id, norm in db.execute(
+            select(ObjectInstance.id, ObjectAlias.norm)
+            .join(ObjectAlias, ObjectAlias.object_id == ObjectInstance.id)
+            .where(*mine)
+        ).tuples():
+            objects[object_id] = None
+            if norm in seen or object_id in seen_ids:
+                present.add(object_id)
+        held = len(objects) + arriving
+        out.missing = [
+            object_id
+            for object_id in objects
+            if object_id not in present and object_id not in deleted
+        ]
+    elif out.deleted and source.kind != "sp_core":
+        held = (
+            int(
+                db.scalar(
+                    select(func.count(func.distinct(ObjectInstance.id)))
+                    .select_from(ObjectInstance)
+                    .join(ObjectAlias, ObjectAlias.object_id == ObjectInstance.id)
+                    .where(*mine)
+                )
+                or 0
+            )
+            + arriving
+        )
+    if source.kind == "sp_core":
+        # 「이번에 안 온 것」 은 형제 코어에서 켤 수 없다(라우터) — 켜져 있으면 그것만 문턱을
+        # 본다.
+        if ra_reports.too_many_gone(len(out.missing), held):
+            out.held_missing, out.missing = len(out.missing), []
+        return out
+    if ra_reports.too_many_gone(out.count, held):
+        # **하나도 중지하지 않고 멈춘다** — 부르는 쪽이 실패로 적고 사람에게 알린다.
+        return Gone(held_deleted=len(out.deleted), held_missing=len(out.missing))
+    return out
+
+
+def _bury(
     db: Session,
     actor: User,
     object_type: ObjectType,
     source: DataSource,
-    seen: set[str],
-    seen_ids: set[uuid.UUID],
-) -> tuple[int, int]:
-    """이 소스가 남긴 객체 중 이번에 안 온 것을 「사용 중지」 로 — `(중지한 수, 멈춘 수)`.
-    사람이 만든 것은 안 건드린다.
+    gone: Gone,
+) -> int:
+    """고른 것(`_gone`)을 이쪽에서 **사용 중지로** — 사용 중지한 수.
 
-    **객체로 센다.** 사람이 합친 객체는 이 소스의 외부 식별자를 둘 갖는다 — 하나만 와도 온
-    것이다(예전에는 안 온 식별자 하나로 방금 고친 객체를 중지시켰다). 이번에 넣은 객체
-    (`seen_ids`)도 온 것이다 — 외부 식별자가 바뀐 행은 옛 값으로는 안 맞는다.
+    지우지 않는 이유는 한 건씩 지울 때와 같다 — 이 객체를 가리키는 참조와 첨부가 밖에
+    남아 있다. 「그만 쓴다」 는 상태로 두면 가리키던 화면이 빈 칸이 되지 않는다.
+
+    기록에는 **이 소스의 표식**(`MARK` — 삭제 표식 `deleted` · 안 옴 `missing`)을 박는다 — 같은
+    행이 다시 산 것으로 오면 이 소스가 중지시킨 것만 되살린다(`_revivable`). 예전에는 삭제
+    표식 쪽에 표식이 없어, 원천이 그 행을 다시 산 것으로 보내도 영영 중지로 남았다. 합쳐져서
+    사라진 것(`merged_into`)은 **이긴 쪽을 사유에 적는다** — 나중에 「이건 왜 중지됐지」 를
+    물으면 답이 있어야 한다.
     """
-    kind = aliases.source_kind(source.slug)
-    held: dict[uuid.UUID, ObjectInstance] = {}
-    present: set[uuid.UUID] = set()
-    for row, norm in db.execute(
-        select(ObjectInstance, ObjectAlias.norm)
-        .join(ObjectAlias, ObjectAlias.object_id == ObjectInstance.id)
-        .where(
-            ObjectAlias.kind == kind,
-            ObjectInstance.type_id == object_type.id,
-            ObjectInstance.deleted_at.is_(None),
-            ObjectInstance.status == "active",
+    stops = [
+        (
+            object_id,
+            "deleted",
+            f"{source.name} 에서 「{winner}」 에 합쳐져 사용 중지로 표시"
+            if winner
+            else f"{source.name} 에서 지워져 사용 중지로 표시",
         )
-    ).tuples():
-        held[row.id] = row
-        if norm in seen or row.id in seen_ids:
-            present.add(row.id)
-    gone = [row for object_id, row in held.items() if object_id not in present]
-    if ra_reports.too_many_gone(len(gone), len(held)):
-        # **중지하지 않고 멈춘다** — 부르는 쪽이 실패로 적고 사람에게 알린다.
-        return 0, len(gone)
-    for row in gone:
+        for object_id, winner in gone.deleted.items()
+    ] + [
+        (object_id, "missing", f"{source.name} 에서 사라져 사용 중지로 표시")
+        for object_id in gone.missing
+    ]
+    # 사용 중지할 것만 객체로 읽는다 — 고르기는 id 만 읽었다.
+    rows: dict[uuid.UUID, ObjectInstance] = {}
+    for batch in id_batches([object_id for object_id, _why, _reason in stops]):
+        rows.update(
+            (row.id, row)
+            for row in db.scalars(
+                select(ObjectInstance).where(any_of(ObjectInstance.id, batch))
+            )
+        )
+    count = 0
+    for object_id, why, reason in stops:
+        row = rows.get(object_id)
+        if row is None:
+            continue
+        count += 1
         row.status = "deprecated"
         audit.record(
             db,
@@ -2536,11 +2639,61 @@ def _deprecate_missing(
             workspace_id=row.owner_workspace_id,
             changes={
                 "status": {"before": "active", "after": "deprecated"},
-                MARK: {"slug": source.slug, "why": "missing"},
+                MARK: {"slug": source.slug, "why": why},
             },
-            reason=f"{source.name} 에서 사라져 사용 중지로 표시",
+            reason=reason,
         )
-    return len(gone), 0
+    return count
+
+
+def _held_back_note(gone: Gone, *, planned: bool) -> str:
+    """한꺼번에 너무 많아 사용 중지하지 않은(계획이면 않을) 까닭 — 무엇을 확인할지까지."""
+    deleted, missing = gone.held_deleted, gone.held_missing
+    mark = fetchers.CORE_DELETED
+    if deleted and missing:
+        what = (
+            f"바깥에서 한꺼번에 {deleted + missing:,}건이 사라졌습니다"
+            f"(삭제 표식 {deleted:,}건 · 오지 않음 {missing:,}건)."
+        )
+        check = f"바깥 표의 필터, 권한, 쪽 넘김과 {mark} 칸의 값을 확인하십시오."
+    elif deleted:
+        what = f"바깥이 삭제 표식({mark})으로 보낸 행이 한꺼번에 {deleted:,}건입니다."
+        check = (
+            f"원천의 {mark} 칸 값을 확인하십시오. 참값(true, 1, y, yes 등)만 삭제로 읽습니다."
+        )
+    else:
+        what = f"바깥에서 한꺼번에 {missing:,}건이 오지 않았습니다."
+        check = "바깥 표의 필터, 권한, 쪽 넘김을 확인하십시오."
+    stop = (
+        "적용해도 사용 중지하지 않고 멈춥니다(받은 행은 반영합니다)."
+        if planned
+        else "사용 중지하지 않았습니다(받은 행은 반영했습니다)."
+    )
+    return (
+        f"{what} 이 소스와 연결된 객체의 절반이 넘거나 전부라 {stop} {check} 정말 사라진 "
+        "것이면 객체 화면에서 선택해 사용 중지하십시오. 그 뒤로는 멈추지 않습니다."
+    )
+
+
+def _unread_marks(rows: list[dict[str, Any]]) -> list[str]:
+    """삭제 표식 칸의 값을 참/거짓으로 읽지 못한 행이 있으면 그 까닭 한 줄 — 산 행으로 보았다.
+
+    짐작으로 사용 중지하지 않는다(`fetchers.deleted_mark`) — 그러나 말없이 산 행으로 넣으면
+    원천은 지운 것이 왜 안 사라지는지 모른다."""
+    unread = [
+        # 실행 기록(JSONB)은 NUL 을 못 담는다 — 예로 실을 모양에서 뺀다.
+        str(one.get(fetchers.CORE_DELETED)).replace(NUL, "")
+        for one in rows
+        if fetchers.deleted_mark(one.get(fetchers.CORE_DELETED)) is None
+    ]
+    if not unread:
+        return []
+    sample = ", ".join(f"「{value[:40]}」" for value in list(dict.fromkeys(unread))[:3])
+    return [
+        f"삭제 표식 칸({fetchers.CORE_DELETED})의 값을 참/거짓으로 읽지 못한 행 "
+        f"{len(unread):,}건은 삭제되지 않은 것으로 보았습니다(예: {sample}). 삭제된 행은 "
+        "true, 1, y, yes로, 삭제되지 않은 행은 false, 0, n이나 빈 칸으로 보내야 합니다."
+    ]
 
 
 def _revivable(
@@ -2590,8 +2743,12 @@ def _revivable(
     return [one for one in stopped if _stopped_by(source, last.get(one.id))]
 
 
+#: 이 소스가 「바깥에서 사라져」 중지시킨 기록의 까닭 — 안 와서 · 삭제 표식으로(`_bury`).
+STOPPED_WHY = ("missing", "deleted")
+
+
 def _stopped_by(source: DataSource, entry: tuple[dict[str, Any], str | None] | None) -> bool:
-    """그 상태 변경이 **이 소스의 「바깥에서 사라져 중지」** 인가."""
+    """그 상태 변경이 **이 소스의 「바깥에서 사라져 중지」**(안 옴 · 삭제 표식) 인가."""
     if entry is None:
         return False
     changes, reason = entry
@@ -2600,9 +2757,19 @@ def _stopped_by(source: DataSource, entry: tuple[dict[str, Any], str | None] | N
         return False
     mark = changes.get(MARK)
     if isinstance(mark, dict):
-        return mark.get("slug") == source.slug and mark.get("why") == "missing"
-    # 표식을 박기 전(2026-10-08 전)의 기록 — 사유 글로 가린다.
-    return reason == f"{source.name} 에서 사라져 사용 중지로 표시"
+        return mark.get("slug") == source.slug and mark.get("why") in STOPPED_WHY
+    # 표식을 박기 전의 기록 — 사유 글로 가린다. 안 와서 중지한 것은 2026-10-08 전, 삭제
+    # 표식으로 중지한 것은 이 고침(SP ADR 0123 D1) 전까지 표식 없이 남았다 — 그 사이 삭제
+    # 표식을 잘못 읽어(CSV 의 `false` 를 참으로) 중지된 것이 원천을 그대로 둔 채 다음
+    # 동기화에서 되살아난다.
+    said = reason or ""
+    return said in (
+        f"{source.name} 에서 사라져 사용 중지로 표시",
+        f"{source.name} 에서 지워져 사용 중지로 표시",
+    ) or (
+        said.startswith(f"{source.name} 에서 「")
+        and said.endswith("」 에 합쳐져 사용 중지로 표시")
+    )
 
 
 def _revive(
