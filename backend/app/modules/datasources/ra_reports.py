@@ -202,13 +202,16 @@ BAD_TOKEN = (
 )
 
 
-def _client(auth: Auth, transport: httpx.BaseTransport | None) -> httpx.Client:
+def _client(auth: Auth, transport: httpx.BaseTransport | None, url: str) -> httpx.Client:
+    """`url` 의 origin 밖으로는 넘겨도 따라가지 않는다(`odata.stay_within`) — 토큰이 다른
+    곳(포털 · SSO 의 로그인 화면)으로 따라가지 않게(SP ADR 0123 C4)."""
     return httpx.Client(
         timeout=odata.TIMEOUT_SECONDS,
         transport=transport,
         headers={"Accept": "application/json", **auth.headers()},
         auth=auth.basic(),
         follow_redirects=True,
+        event_hooks={"request": [odata.stay_within(url)]},
     )
 
 
@@ -308,7 +311,7 @@ def fetch(
     last: dict[str, Any] | None = None
     url = _url(source.base_url, FEED_PATH)
     try:
-        with _client(auth, transport) as client:
+        with _client(auth, transport, url) as client:
             while out.pages < MAX_PAGES:
                 data = _data(client.get(url, params=params))
                 items = data.get("items") if isinstance(data, dict) else None
@@ -664,9 +667,10 @@ def boards(
 ) -> list[dict[str, Any]]:
     """RA 의 조직 트리 — 고르개가 그린다. 조직(`kind=org`)만, 가상 공간은 빼고, 위에서 아래로
     (깊이 · 경로를 붙여)."""
+    url = _url(source.base_url, BOARDS_PATH)
     try:
-        with _client(auth, transport) as client:
-            data = _data(client.get(_url(source.base_url, BOARDS_PATH)))
+        with _client(auth, transport, url) as client:
+            data = _data(client.get(url))
     except httpx.HTTPError as caught:
         raise _refuse(
             56, f"RA 에 연결하지 못했습니다: {str(caught)[:300]}", status=502
