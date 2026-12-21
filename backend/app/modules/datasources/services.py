@@ -47,7 +47,7 @@ from app.modules.notifications import services as notifications
 from app.modules.objects import aliases, bulk
 from app.modules.objects.models import ObjectAlias, ObjectInstance, ObjectRelation
 from app.modules.objects.schemas import ImportRowOut
-from app.modules.objects.services import properties_of
+from app.modules.objects.services import normalize_key, properties_of
 from app.modules.ontology import managed
 from app.modules.ontology.interfaces import load_ends
 from app.modules.ontology.models import ObjectType, PropertyDef, RelationType
@@ -543,10 +543,11 @@ def _match(
     mapped: list[Mapped],
     *,
     by_name: bool = True,
+    owner: uuid.UUID | None = None,
 ) -> Known:
-    """같은 객체를 다시 찾아 행에 `id` 를 박는다 — 외부 식별자 → (식별자는 bulk 가) →
-    별칭·이름. `by_name=False` 면 이름으로 붙이지 않는다 — RA 보고서처럼 **같은 이름이 흔한**
-    것을 이름으로 붙이면 다른 보고서를 덮어쓴다.
+    """같은 객체를 다시 찾아 행에 `id` 를 박는다 — 외부 식별자 → 우리 식별자 → 별칭·이름
+    (`_match_new`). `by_name=False` 면 이름으로 붙이지 않는다 — RA 보고서처럼 **같은 이름이
+    흔한** 것을 이름으로 붙이면 다른 보고서를 덮어쓴다(우리 식별자는 그때도 일괄 입력이 본다).
 
     ⚠️ **이름으로 찾을 때는 이미 이 소스의 다른 항목과 이어진 객체를 후보에서 뺀다** — 이번
     실행에서 다른 행이 먼저 차지한 것도. 이름으로 붙이는 것은 「사람이 먼저 만들어 둔 것」 ·
@@ -573,51 +574,170 @@ def _match(
         known.held.setdefault(object_id, []).append(norm)
     #: 이미 이 소스의 항목과 이어진 객체 — 이름 · 별칭으로는 붙이지 않는다.
     taken: set[uuid.UUID] = set(known.by_external.values())
-    names: dict[str, list[uuid.UUID]] = {}
-    if by_name:
-        for object_id, label in db.execute(
-            select(ObjectInstance.id, ObjectInstance.label).where(
-                ObjectInstance.type_id == object_type.id, ObjectInstance.deleted_at.is_(None)
-            )
-        ):
-            names.setdefault(compare_key(label), []).append(object_id)
-        for norm, object_id in db.execute(
-            select(ObjectAlias.norm, ObjectAlias.object_id)
-            .join(ObjectInstance, ObjectInstance.id == ObjectAlias.object_id)
-            .where(
-                ObjectAlias.type_id == object_type.id,
-                ObjectAlias.kind == aliases.HUMAN,
-                ObjectInstance.deleted_at.is_(None),
-            )
-        ):
-            hits = names.setdefault(norm, [])
-            if object_id not in hits:
-                hits.append(object_id)
-
+    fresh: list[Mapped] = []
     for one in mapped:
         if one.error:
             continue
         found = known.by_external.get(compare_key(one.external_id))
         if found is not None:
             one.row["id"] = str(found)
+        elif by_name:
+            fresh.append(one)
+    if fresh:
+        _match_new(db, object_type, owner, fresh, taken=taken)
+    _collapse_merged(mapped)
+    return known
+
+
+def _match_new(
+    db: Session,
+    object_type: ObjectType,
+    owner: uuid.UUID | None,
+    fresh: list[Mapped],
+    *,
+    taken: set[uuid.UUID],
+) -> None:
+    """**처음 만나는 행**(이 소스의 외부 식별자로 못 찾은 것) — 우리 식별자로 먼저, 그다음
+    이름 · 별칭으로 사람이 먼저 만들어 둔 것 · 다른 소스가 만든 것과 합류한다(SP ADR 0123 D2).
+
+    1. **우리 식별자**(형제 코어의 옛 식별자까지 — `bulk.renamed_history`)에 맞는 객체가 있으면
+       이름으로 찾지 않는다. 행에 `id` 는 박지 않는다 — 일괄 입력이 같은 범위 · 같은 규칙으로
+       식별자로 찾는다. 예전에는 이름을 먼저 봐서, 엑셀 일괄 입력으로 미리 채운 품번 P-0003 ·
+       P-0007 이 둘 다 「BRACKET」 이면 식별자가 정확히 맞는 행이 「…개에 맞습니다」 오류 행이
+       되어 그 소스가 매번 아무것도 반영하지 못했다.
+    2. **이름 · 사람 별칭** — 행에 식별자가 있으면 **식별자가 빈 객체만** 후보다. 식별자가 다른
+       객체에 이름으로 붙으면 일괄 입력이 그 객체의 식별자를 행의 것으로 바꾸고 값을 덮는다 —
+       이름이 하나만 맞던 새 품번 P-9001 「BRACKET」 이 P-0007 을 그렇게 덮었다. 식별자가 같은
+       객체는 1 이 이미 찾았다. 행에 식별자가 없으면 예전 그대로다 — 바꿀 식별자가 없다.
+
+    ⚠️ **이미 이 소스의 다른 항목과 이어진 객체는 이름 후보가 아니다** — 이번 실행에서 다른
+    행이 먼저 차지한 것(1 에서 식별자로 찾은 것까지)도.
+
+    이름 후보는 아직 타입 전체를 읽는다 — 이번에 온 이름만 묻는 것은 이름의 비교키 색인이
+    있어야 한다(SP ADR 0123 D4, 마이그레이션).
+    """
+    # (행, 행의 식별자, 찾을 식별자 — 행의 것과 옛것)
+    keyed: list[tuple[Mapped, str | None, list[str]]] = []
+    for one in fresh:
+        key, old = _row_keys(object_type, one.row)
+        keyed.append((one, key, [key, *old] if key else old))
+    by_key = _objects_by_key(
+        db, object_type, owner, {name for _one, _key, names in keyed for name in names}
+    )
+    named: list[tuple[Mapped, str, str | None]] = []
+    for one, key, names in keyed:
+        found = {by_key[name] for name in names if name in by_key}
+        if found:
+            taken.update(found)
             continue
-        if not by_name:
-            continue
-        # 처음 만나는 행 — 별칭·이름으로 우리 것을 찾는다(사람이 먼저 만들어 둔 것과 합류).
-        # 못 찾으면 bulk 가 식별자로 찾거나 새로 만든다.
         label = str(one.row.get("label") or "")
-        named = names.get(compare_key(label), []) if label else []
-        hits = [hit for hit in named if hit not in taken]
+        if compare_key(label):
+            named.append((one, label, key))
+    if not named:
+        return
+    candidates = _objects_by_name(db, object_type)
+    for one, label, key in named:
+        hits = [
+            object_id
+            for object_id, their_key in candidates.get(compare_key(label), {}).items()
+            if object_id not in taken and (key is None or not their_key)
+        ]
         if len(hits) == 1:
             one.row["id"] = str(hits[0])
             taken.add(hits[0])
         elif len(hits) > 1:
-            one.error = (
-                f"「{label}」 이 {len(hits)}개에 맞습니다 — "
-                "바깥 식별자가 없어 고를 수 없습니다."
+            one.error = _ambiguous_name(label, key, len(hits))
+
+
+def _row_keys(object_type: ObjectType, row: dict[str, Any]) -> tuple[str | None, list[str]]:
+    """행이 말하는 우리 식별자와 옛 식별자(형제 코어의 `renamed_from` · `previous_keys`).
+
+    일괄 입력이 찾는 그대로 읽는다(`normalize_key` · `bulk.renamed_history`). 틀린
+    식별자(식별자를 안 쓰는 타입 · 너무 긴 것)는 없는 것으로 본다 — 일괄 입력이 그 줄에
+    까닭을 적는다."""
+    raw = row.get("key")
+    text = "" if raw is None else str(raw).strip()
+    try:
+        key = normalize_key(object_type, text) if text and text != bulk.NULL_MARK else None
+    except AppError:
+        key = None
+    try:
+        old = bulk.renamed_history(object_type, row)
+    except AppError:
+        old = []
+    return key, old
+
+
+def _objects_by_key(
+    db: Session, object_type: ObjectType, owner: uuid.UUID | None, keys: set[str]
+) -> dict[str, uuid.UUID]:
+    """우리 식별자 → 그 객체 — 일괄 입력이 식별자로 찾는 범위 그대로(`bulk._read_index`: 범위가
+    부서인 타입은 소스의 소유 부서 안에서만)."""
+    out: dict[str, uuid.UUID] = {}
+    for batch in id_batches(sorted(keys)):
+        where = [
+            ObjectInstance.type_id == object_type.id,
+            ObjectInstance.deleted_at.is_(None),
+            any_of(ObjectInstance.key, batch),
+        ]
+        if object_type.key_scope == "workspace":
+            where.append(
+                ObjectInstance.owner_workspace_id.is_(None)
+                if owner is None
+                else ObjectInstance.owner_workspace_id == owner
             )
-    _collapse_merged(mapped)
-    return known
+        for key, object_id in db.execute(
+            select(ObjectInstance.key, ObjectInstance.id).where(*where)
+        ).tuples():
+            if key is not None:
+                out.setdefault(key, object_id)
+    return out
+
+
+def _objects_by_name(
+    db: Session, object_type: ObjectType
+) -> dict[str, dict[uuid.UUID, str | None]]:
+    """이름 · 사람 별칭의 비교키 → 그것에 맞는 객체 → 그 객체의 식별자.
+
+    이름으로는 **사람이 붙인 별칭만** 본다 — 다른 소스의 외부 식별자(`source:<slug>`)는 이름이
+    아니다. 예전에는 모든 별칭을 봐서, 바깥 행의 이름이 다른 소스의 식별자 글자와 같으면
+    엉뚱한 객체에 붙었다(2026-10-08)."""
+    out: dict[str, dict[uuid.UUID, str | None]] = {}
+    for object_id, label, key in db.execute(
+        select(ObjectInstance.id, ObjectInstance.label, ObjectInstance.key).where(
+            ObjectInstance.type_id == object_type.id, ObjectInstance.deleted_at.is_(None)
+        )
+    ).tuples():
+        out.setdefault(compare_key(label), {})[object_id] = key
+    for norm, object_id, key in db.execute(
+        select(ObjectAlias.norm, ObjectAlias.object_id, ObjectInstance.key)
+        .join(ObjectInstance, ObjectInstance.id == ObjectAlias.object_id)
+        .where(
+            ObjectAlias.type_id == object_type.id,
+            ObjectAlias.kind == aliases.HUMAN,
+            ObjectInstance.deleted_at.is_(None),
+        )
+    ).tuples():
+        out.setdefault(norm, {}).setdefault(object_id, key)
+    return out
+
+
+def _ambiguous_name(label: str, key: str | None, count: int) -> str:
+    """이름 · 별칭이 여럿에 맞아 고를 수 없는 행의 말 — 왜 못 골랐고 무엇을 하면 되나.
+
+    예전에는 식별자가 있는 행에도 「바깥 식별자가 없어 고를 수 없습니다」 라고 해, 사람은
+    무엇을 고쳐야 할지 몰랐다."""
+    if key is not None:
+        return (
+            f"식별자가 「{key}」인 객체가 없고, 이름이나 별칭이 「{label}」인 식별자가 빈 "
+            f"객체가 {count}개라 어느 것에 연결할지 정할 수 없습니다. 그중 하나에 식별자 "
+            f"「{key}」 값을 입력하거나, 같은 객체이면 병합하십시오."
+        )
+    return (
+        f"이 소스와 아직 연결되지 않은 행인데 이름이나 별칭이 「{label}」인 객체가 "
+        f"{count}개라 어느 것에 연결할지 정할 수 없습니다. 같은 객체이면 병합하고, 다른 "
+        "객체이면 이름을 구별하거나 칸 대응에 식별자(key) 열을 추가하십시오."
+    )
 
 
 def _collapse_merged(mapped: list[Mapped]) -> None:
@@ -1246,7 +1366,7 @@ def _sync_body(
     # 거울이면 별칭을 **맞춘다**(뺀 것을 뺀다) — 아니면 더하기만(사람이 붙인 것을 지우지 않게).
     aliases_mode = "replace" if mirror else "add"
     run.rows_seen = len(fetched.rows)
-    known = _match(db, object_type, source.slug, mapped)
+    known = _match(db, object_type, source.slug, mapped, owner=source.workspace_id)
     # 형제 코어는 끊은 자리를 기억해 다음 차례가 잇는다 — 그쪽의 끊김은 오류가 아니다.
     resumable = source.kind == "sp_core" and fetched.truncated and bool(fetched.next)
 
