@@ -538,7 +538,7 @@ def merge_into(
             # 이 선은 아직 지는 쪽에 걸려 있다 — 바뀌지 않는 끝에서 그 선 자신이 세어지지
             # 않게 빼고 센다(`skip`, SP ADR 0123 N4).
             try:
-                rel.require_cardinality(db, kind, src, dst, skip=edge.id)
+                rel.require_cardinality(db, kind, src, dst, skip=edge.id, lock=False)
                 rel.require_no_cycle(db, kind, src, dst)
             except AppError:
                 db.delete(edge)
@@ -562,7 +562,9 @@ def merge_into(
             try:
                 # 그 선 자신은 빼고 센다(`skip_link`) — 아직 진 쪽에 걸려 있어, 안 빼면
                 # 바뀌지 않는 원 표 끝에서 세어져 부서 쪽이 하나만인 종류의 선을 버렸다.
-                rel.require_cardinality(db, kind, src_id, dst_id, skip_link=link.id)
+                rel.require_cardinality(
+                    db, kind, src_id, dst_id, skip_link=link.id, lock=False
+                )
             except AppError:
                 db.delete(link)
                 dropped_edges += 1

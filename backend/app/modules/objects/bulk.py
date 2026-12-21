@@ -2272,6 +2272,12 @@ class _RelIndex:
        센다 — 적용은 표를 보고 다시 판정하므로 잘못 들어가지는 않는다."""
     file_by_dst: dict[tuple[str, str], set[str]] = field(default_factory=dict)
     """(관계 종류, 도착 표) → 그 도착점을 받은 **출발 표**들. 도착 쪽 개수 제약이 본다."""
+    lock_ends: bool = False
+    """참이면 개수 검사의 제한 쪽 끝을 잠근다 — 적용(`apply_relations`)의 계획만. 파일 전체의
+    끝을 계획 앞에서 id 차례로 한 번에 잠그고(`_hold_file_ends`), 줄의 검사 · 쓰기는 그 끝을
+    다시 잠그지 않는다(`_lock_needed`). 미리 보기는 아무것도 쓰지 않아 잠그지 않는다."""
+    held: set[tuple[str, uuid.UUID]] = field(default_factory=set)
+    """`_hold_file_ends` 가 잠근 (관계 종류 slug, 제한 쪽 끝)."""
 
 
 def _existing_edge(
@@ -2486,6 +2492,88 @@ def _load_edges(db: Session, memo: _RelIndex) -> None:
     ):
         memo.edges[(edge.src_object_id, edge.relation, edge.dst_object_id)] = edge
     memo.loaded_src |= starts
+
+
+def _hold_file_ends(
+    db: Session,
+    user: User,
+    kinds: dict[str, RelationType],
+    rows: list[dict[str, Any]],
+    memo: _RelIndex,
+) -> None:
+    """관계 파일을 **적용할 때** — 줄의 개수 검사가 셀 제한 쪽 끝(`relations.limited_ends`)을
+    파일 전체에서 모아 **id 차례로 한 번에** 잠근다(`relations.hold_ends`, SP ADR 0123 G11).
+    줄의 검사 · 쓰기는 그 끝을 다시 잠그지 않는다(`_lock_needed`). 출발점을 미리 찾고 이어진
+    선을 읽은(`_load_edges`) 뒤에 부른다.
+
+    ⚠️ 줄마다 잠그면 줄마다 문장이 둘씩 늘어(계획 · 쓰기) 적용이 30~50% 느려지고, 파일 차례로
+       잡아 같은 끝들을 반대 차례로 적은 두 적용이 교착한다. 한 번에 잠그면 둘째는 첫째를
+       기다렸다가 그 선을 보고 줄 오류(OBJECTS-0023 · 0024)가 된다.
+
+    **선을 맺지 않을 줄의 끝은 잠그지 않는다** — 같은 선이 이미 있는 줄(다시 받는 동기화의
+    대다수)까지 잠그면 적용이 도는 동안 그 객체들의 화면 수정이 모두 기다린다. 개수 제약이
+    없는 종류 · 끝을 못 찾은 줄도 뺀다. 도착점은 여기서 찾아 두고(`_try_end`) 줄이 그대로
+    쓴다. 여기서 뺀 끝을 줄이 끝내 세게 되면(그사이 원 표와의 선이 끊긴 드문 경우) 그 줄만
+    따로 잠근다."""
+    by_label: dict[str, list[RelationType]] = {}
+    for one in kinds.values():
+        by_label.setdefault(one.label, []).append(one)
+    wanted: list[tuple[RelationType, ObjectInstance, system.End]] = []
+    for row in rows:
+        slug = str(row.get("relation") or "").strip()
+        kind = kinds.get(slug)
+        if kind is None:
+            named = by_label.get(slug, [])
+            kind = named[0] if len(named) == 1 else None
+        if kind is None or not kind.is_active or kind.cardinality == "many_to_many":
+            continue
+        src = memo.ends.get(("src", str(row.get("src") or "").strip()))
+        dst_text = str(row.get("dst") or "").strip()
+        if not isinstance(src, ObjectInstance) or not dst_text:
+            continue  # 출발점을 못 찾은 줄 — 오류이거나 건너뛴다
+        hint = _dst_hint(row)
+        dst = _try_end(
+            memo,
+            (_dst_memo(kind, hint), dst_text),
+            _dst_maker(db, user, dst_text, kind, memo, hint),
+        )
+        if isinstance(dst, AppError):
+            continue
+        wanted.append((kind, src, dst))
+    # 원 표와 이은 선은 출발점마다 한 번에 — 줄마다 묻지 않는다.
+    linked: set[tuple[uuid.UUID, uuid.UUID, str]] = set()
+    slugs = sorted({kind.slug for kind, _, dst in wanted if dst.is_system})
+    starts = sorted({src.id for _, src, dst in wanted if dst.is_system})
+    for part in chunks(starts):
+        linked.update(
+            (one_src, one_dst, relation)
+            for one_src, one_dst, relation in db.execute(
+                select(ObjectLink.src_id, ObjectLink.dst_id, ObjectLink.relation).where(
+                    ObjectLink.src_id.in_(part), ObjectLink.relation.in_(slugs)
+                )
+            )
+        )
+    chosen: dict[tuple[str, uuid.UUID], RelationType] = {}
+    for kind, src, dst in wanted:
+        if dst.is_system:
+            if (src.id, dst.id, kind.slug) in linked:
+                continue  # 이미 이어진 선 — 맺지 않는다
+        elif _existing_edge(db, memo, src.id, kind.slug, dst.id) is not None:
+            continue  # 같은 선 — 맺지 않는다(속성 · 근거만 고친다)
+        for end in rel.limited_ends(kind, src.id, dst.id):
+            chosen.setdefault((kind.slug, end), kind)
+    rel.hold_ends(db, [(kind, end) for (_, end), kind in chosen.items()])
+    memo.held = set(chosen)
+
+
+def _lock_needed(
+    memo: _RelIndex, kind: RelationType, src_id: uuid.UUID, dst_id: uuid.UUID
+) -> bool:
+    """줄의 개수 검사가 끝을 잠가야 하나 — 적용(`lock_ends`)이고 `_hold_file_ends` 가 잠그지
+    않은 제한 쪽 끝이 있을 때만."""
+    return memo.lock_ends and any(
+        (kind.slug, end) not in memo.held for end in rel.limited_ends(kind, src_id, dst_id)
+    )
 
 
 def _try_end(index: _RelIndex, key: tuple[str, str], make: Callable[[], Any]) -> Any:
@@ -2738,6 +2826,7 @@ def plan_relations(
     skip_missing: bool = False,
     max_rows: int = MAX_ROWS,
     on_progress: Progress = None,
+    lock_ends: bool = False,
 ) -> Plan:
     """관계 파일 — `src, relation, dst, evidence_note` 와 그 종류의 속성 열.
 
@@ -2747,6 +2836,9 @@ def plan_relations(
     `mode="replace"` 면 **파일에 나온 (출발 객체 · 관계 종류) 범위**에서 파일에 없는 선을
     `unlink` 로 계획에 올린다 — 사라진 관계를 정리할 길이 이것 말고 없었다(하나씩 화면에서
     끊는 것뿐).
+
+    `lock_ends` 는 적용(`apply_relations`)만 준다 — 줄이 셀 개수 제약의 끝을 계획 앞에서 id
+    차례로 한 번에 잠근다(`_hold_file_ends`). 미리 보기는 아무것도 잠그지 않는다.
     """
     plan = Plan()
     if len(rows) > max_rows:
@@ -2759,6 +2851,7 @@ def plan_relations(
     index_data = _RelIndex(defs=_relation_defs_all(db, list(kinds.values())))
     index_data.pending = pending or {}
     index_data.skip_missing = skip_missing
+    index_data.lock_ends = lock_ends
     known_props = {one.key for rows in index_data.defs.values() for one in rows}
     headers = {key for row in rows for key in row} - {""}
     unknown = sorted(headers - set(RELATION_RESERVED) - known_props)
@@ -2785,6 +2878,9 @@ def plan_relations(
                 _endpoint_maker(db, user, object_type, text, index_data),
             )
     _load_edges(db, index_data)
+    if lock_ends:
+        # 쓸 계획이다 — 줄이 셀 제한 쪽 끝을 파일 전체에서 모아 id 차례로 한 번에 잠근다.
+        _hold_file_ends(db, user, kinds, rows, index_data)
 
     seen: set[tuple[uuid.UUID, str, uuid.UUID]] = set()
     for index, row in enumerate(rows, start=1):
@@ -2993,7 +3089,9 @@ def _plan_relation(
         if found is not None:
             _remember_file_edge(kind, memo, src_token, dst_token)
             return RowPlan(row=index, action="unchanged", label=label, object_id=found.id)
-        rel.require_cardinality(db, kind, src.id, dst.id)
+        rel.require_cardinality(
+            db, kind, src.id, dst.id, lock=_lock_needed(memo, kind, src.id, dst.id)
+        )
         _require_file_limits(kind, memo, src_token, dst_token)
         _remember_file_edge(kind, memo, src_token, dst_token)
         return RowPlan(row=index, action="create", label=label)
@@ -3014,7 +3112,9 @@ def _plan_relation(
             object_id=found_edge.id,
             changes=sorted(changed),
         )
-    rel.require_cardinality(db, kind, src.id, dst.id)
+    rel.require_cardinality(
+        db, kind, src.id, dst.id, lock=_lock_needed(memo, kind, src.id, dst.id)
+    )
     rel.require_no_cycle(db, kind, src.id, dst.id)
     _require_file_limits(kind, memo, src_token, dst_token)
     _remember_file_edge(kind, memo, src_token, dst_token)
@@ -3052,6 +3152,9 @@ def apply_relations(
         skip_missing=skip_missing,
         max_rows=max_rows,
         on_progress=on_progress,
+        # 쓸 계획이다 — 개수 검사의 제한 쪽 끝을 파일 전체에서 id 차례로 한 번에 잠근다(함께
+        # 맺는 다른 요청과 겹치지 않게, `_hold_file_ends`).
+        lock_ends=True,
     )
     if not plan.ok:
         return plan
@@ -3061,7 +3164,8 @@ def apply_relations(
     by_label = {row.label: row for row in kinds.values()}
     # **계획이 미리 읽은 것을 그대로 쓴다** — 끝점 · 속성 정의 · 이미 이어진 선. 예전에는
     # 적용이 그것을 처음부터 다시 물었다(줄마다 넷). 방금 세운 계획이라 같은 사실이다.
-    memo = plan.index if isinstance(plan.index, _RelIndex) else _RelIndex()
+    # 계획의 것이 없으면 줄마다 잠근다(`_lock_needed` — 미리 잠근 끝이 없다).
+    memo = plan.index if isinstance(plan.index, _RelIndex) else _RelIndex(lock_ends=True)
     refs = Refs(db, user)
     # **새 선은 모았다가 COPY 로 넣는다**(`_Writes`) — 감사 · 되돌릴 기록도 함께.
     writes = _Writes(db, ObjectRelation.__table__)
@@ -3165,6 +3269,8 @@ def apply_relations(
                 dst,
                 evidence_note=str(row.get("evidence_note") or "").strip(),
                 reason="일괄 가져오기",
+                # 계획 앞에서 잠근 끝은 다시 잠그지 않는다(`_hold_file_ends`).
+                lock=_lock_needed(memo, kind, src.id, dst.id),
             )
             db.flush()
             row_plan.object_id = link.id
@@ -3176,7 +3282,10 @@ def apply_relations(
         if _guarded(kind):
             writes.write()
             db.flush()
-        rel.require_cardinality(db, kind, src.id, dst.id)
+        # 개수 제약의 끝은 계획 앞에서 잠갔다 — 다시 잠그지 않는다(`_hold_file_ends`).
+        rel.require_cardinality(
+            db, kind, src.id, dst.id, lock=_lock_needed(memo, kind, src.id, dst.id)
+        )
         rel.require_no_cycle(db, kind, src.id, dst.id)
         # **id 를 여기서 정한다** — 감사 기록이 선이 들어가기를 기다리지 않는다.
         made = uuid.uuid4()
