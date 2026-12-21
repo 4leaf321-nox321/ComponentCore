@@ -361,6 +361,13 @@ def _empty(value: Any) -> bool:
     return value is None or value == "" or value == []
 
 
+def _has_nul(value: Any) -> bool:
+    """바깥 값(글자 · 글자 목록)에 NUL(`\\x00`)이 들었나 — DB 가 글자로 받지 않는다."""
+    if isinstance(value, list):
+        return any(_has_nul(one) for one in value)
+    return isinstance(value, str) and NUL in value
+
+
 def map_row(
     mapping: Mapping,
     raw: dict[str, Any],
@@ -374,17 +381,54 @@ def map_row(
     거울이어도 **비우지 않는 것**: 식별자 · 이름 · 상태(빈 값에 뜻이 없다), 그리고 `keep`
     (필수 속성) — 비우면 그 줄이 「값이 필요합니다」 오류가 되고, 오류 한 줄이 묶음 전체를
     막는다. 별칭 열이 있는데 별칭이 하나도 없으면 별칭을 비운다(뺀 것을 뺀다).
+
+    **바깥 식별자가 너무 길면 오류 행이다**(SP ADR 0123 D6) — 외부 식별자는 비교키 그대로
+    별칭 칸(200자)에 남는다. 길이를 안 보고 넘기면 경로 · URL 모양 식별자 한 줄에 그 조각이
+    커밋 직전 DB 에서 거절되어(`StringDataRightTruncation`) 반영되지 않고, 기록에는 어느
+    행인지 없이 「도중에 멈췄습니다」 만 남는다 — 계획은 통과해 정기 동기화가 매번 같은
+    자리에서 멈춘다. **NUL(`\\x00`)이 든 값도 오류 행이다** — DB 가 글자로 받지 않아, 그
+    값을 묻는 질의 · 저장 · 실행 기록이 통째로 거절된다. 오류 행의 말에는 그 값을 싣지
+    않는다(실행 기록도 못 담는다).
     """
     external = _text(odata.pick(raw, mapping.external_key)).strip()
     if not external:
         return Mapped(
             external_id="", error=f"바깥 식별자({mapping.external_key})가 비어 있습니다."
         )
+    if NUL in external:
+        return Mapped(
+            external_id=external.replace(NUL, "")[:40],
+            error=(
+                f"바깥 식별자({mapping.external_key})에 보이지 않는 NUL 문자(\\x00)가 들어 "
+                "있어 외부 식별자로 남길 수 없습니다. 원천에서 그 문자를 삭제하십시오."
+            ),
+        )
+    length = len(compare_key(external))
+    if length > aliases.MAX_VALUE:
+        return Mapped(
+            external_id=f"{external[:40]}…",
+            error=(
+                f"바깥 식별자({mapping.external_key})가 {aliases.MAX_VALUE}자를 넘습니다"
+                f"({length:,}자). 다음 동기화가 같은 객체를 다시 찾을 외부 식별자로 남길 수 "
+                "없습니다. 원천에서 더 짧은 식별자 열을 바깥 식별자(external_key)로 "
+                "대응하십시오."
+            ),
+        )
     out: dict[str, Any] = {}
     alias_values: list[str] = []
     alias_mapped = False
     for column in mapping.columns:
         value = odata.pick(raw, column.source)
+        if _has_nul(value):
+            # 같은 까닭 — 그 값을 묻는 질의 · 저장 · 실행 기록이 통째로 거절된다. 말에는 값을
+            # 싣지 않는다.
+            return Mapped(
+                external_id=external,
+                error=(
+                    f"{column.source}: 값에 보이지 않는 NUL 문자(\\x00)가 들어 있어 DB에 "
+                    "저장할 수 없습니다. 원천에서 그 문자를 삭제하십시오."
+                ),
+            )
         if column.values is not None and not _empty(value):
             key = _text(value)
             if key in column.values:
@@ -420,6 +464,43 @@ def map_row(
     elif mirror and alias_mapped:
         out["aliases"] = bulk.NULL_MARK
     return Mapped(external_id=external, row=out)
+
+
+def _mark_repeats(mapped: list[Mapped]) -> None:
+    """**받은 행끼리 바깥 식별자가 겹치면** 뒤의 행을 오류 행으로 — 이미 있는 객체든 새것이든
+    (SP ADR 0123 D5).
+
+    받은 행끼리 견주지 않으면, 식별자(key)를 대응하지 않은 소스는 일괄 입력도 행 사이를 안
+    봐서, 원천이 쪽을 넘기는 동안 정렬이 흔들려 V-7 을 두 쪽에 한 번씩 주면 첫 동기화가 같은
+    것을 둘 만들고(외부 식별자는 하나에만 붙는다) 그 뒤로는 「같은 id 가 N행에도 있습니다」 로
+    매번 막힌다 — 외부 식별자가 없는 둘째 객체는 어느 소스에도 묶이지 않은 채 남는다.
+
+    오류 행은 다른 행 오류처럼 적용을 막는다 — 겹쳐 온 원천은 대개 다른 행 하나를 빠뜨렸고
+    (쪽이 밀렸다), 그것으로 「안 온 것을 사용 중지」 하면 멀쩡한 객체가 중지된다. 행 번호는
+    받은 차례다. 비교키로 세므로 대소문자 · 전각만 다른 둘(「P-100」 · 「p-100」)도 겹친
+    것이다 — 그때는 그 둘을 말에 적는다(원천은 둘을 다른 항목으로 보낸 것일 수 있다)."""
+    first: dict[str, tuple[int, str]] = {}
+    for index, one in enumerate(mapped, start=1):
+        if one.error:
+            continue
+        norm = compare_key(one.external_id)
+        if norm not in first:
+            first[norm] = (index, one.external_id)
+            continue
+        row, sent = first[norm]
+        if sent == one.external_id:
+            one.error = (
+                f"같은 바깥 식별자가 {row}행에도 있습니다. 원천이 같은 항목을 두 번 "
+                "보냈습니다(쪽을 넘기는 동안 정렬이 바뀌었거나 원천 표에 같은 식별자의 행이 "
+                "둘입니다). 원천의 정렬을 고정하거나 중복을 정리하십시오."
+            )
+        else:
+            one.error = (
+                f"같은 바깥 식별자가 {row}행에도 있습니다. 「{sent}」, "
+                f"「{one.external_id}」 두 값은 대소문자나 전각만 달라 같은 식별자로 봅니다. "
+                "같은 항목이면 원천의 중복을 정리하고, 원천이 대소문자나 전각으로 구별하는 "
+                "다른 항목이면 구별되는 열을 바깥 식별자(external_key)로 대응하십시오."
+            )
 
 
 def _carry_core(mapped: list[Mapped], raws: list[dict[str, Any]]) -> None:
@@ -557,8 +638,9 @@ def _collapse_merged(mapped: list[Mapped]) -> None:
     for rows in groups.values():
         norms = sorted({compare_key(one.external_id) for one in rows})
         if len(norms) < 2:
-            # 같은 바깥 식별자가 두 번 온 것은 합친 객체가 아니다 — 일괄 입력이 그 줄을
-            # 「같은 id」 로 말하게 둔다(바깥 표의 문제다).
+            # 같은 바깥 식별자가 두 번 온 것은 합친 객체가 아니다 — 받은 행에서 이미 뒤의 것을
+            # 오류 행으로 돌렸다(`_mark_repeats` — 바깥 표의 문제다). RA 는 같은 보고서를
+            # 하나로 모아 온다.
             continue
         first = min(
             (one for one in rows if compare_key(one.external_id) == norms[0]),
@@ -1160,6 +1242,7 @@ def _sync_body(
     mapped = [map_row(mapping, raw, source.slug, mirror=mirror, keep=keep) for raw in alive]
     if source.kind == "sp_core":
         _carry_core(mapped, alive)
+    _mark_repeats(mapped)
     # 거울이면 별칭을 **맞춘다**(뺀 것을 뺀다) — 아니면 더하기만(사람이 붙인 것을 지우지 않게).
     aliases_mode = "replace" if mirror else "add"
     run.rows_seen = len(fetched.rows)
