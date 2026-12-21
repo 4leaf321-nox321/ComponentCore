@@ -13,6 +13,9 @@ files 는 객체 표를 모른다(ADR 0001). 그래서 예전에는 올린 쪽�
 
 붙이고 뗀 일은 객체의 이력에 남는다(`object.attachment.add` · `.remove`) — 지켜보기 ·
 웹훅도 같은 기록에서 나간다.
+
+**읽을 때도 객체가 답한다**(`readable`) — 첨부의 목록 · 내용 · 미리보기는 그 객체를 지금 볼 수
+있을 때만 열린다. 지운 객체는 첨부의 부서로는 가려지지 않는다.
 """
 
 from __future__ import annotations
@@ -39,17 +42,33 @@ ATTACHED = "object.attachment.add"
 DETACHED = "object.attachment.remove"
 
 
-def owner(
-    db: Session, user: User, owner_id: uuid.UUID, owner_field: str | None
-) -> AttachmentOwner:
-    """`extensions.register_attachment_owner("objects", owner)` 로 등록된다."""
-    row = db.scalar(
+def _seen(db: Session, user: User, owner_id: uuid.UUID) -> ObjectInstance | None:
+    """그 객체 — 있고 지우지 않았고 **이 사람에게 보이면**. 붙이기 · 떼기(`owner`)와
+    읽기(`readable`)가 같은 판정을 쓴다."""
+    return db.scalar(
         select(ObjectInstance).where(
             ObjectInstance.id == owner_id,
             ObjectInstance.deleted_at.is_(None),
             visible_owner_clause(user, ObjectInstance.owner_workspace_id),
         )
     )
+
+
+def readable(db: Session, user: User, owner_id: uuid.UUID) -> bool:
+    """`extensions.register_attachment_reader("objects", readable)` 로 등록된다 — 그 객체의
+    첨부 목록 · 내용 · 미리보기를 읽을 수 있나. **객체 상세와 같은 판정**이다.
+
+    첨부의 부서만 보면, 지운 객체의 도면이 그 객체의 id 만으로 내려받아졌다(참조 칸 값 · 관계
+    이력 · 예전 주소에 id 가 그대로 있다, SP ADR 0123 A2) — 객체를 열면 404 인데. 받으려면
+    객체를 먼저 되살린다(시스템 관리자도 같다)."""
+    return _seen(db, user, owner_id) is not None
+
+
+def owner(
+    db: Session, user: User, owner_id: uuid.UUID, owner_field: str | None
+) -> AttachmentOwner:
+    """`extensions.register_attachment_owner("objects", owner)` 로 등록된다."""
+    row = _seen(db, user, owner_id)
     if row is None:
         raise NotFound(code("OBJECTS", 11), "객체를 찾을 수 없습니다.")
     object_type = db.get(ObjectType, row.type_id)

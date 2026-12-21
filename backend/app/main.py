@@ -182,6 +182,7 @@ def register_platform() -> None:
     extensions.register_workspace_content(datasources_services.workspace_content)
     extensions.register_workspace_content(metrics_services.workspace_content)
     extensions.register_attachment_owner("objects", objects_attachments.owner)
+    extensions.register_attachment_reader("objects", objects_attachments.readable)
     extensions.register_maintenance(objects_quality.maintenance)
     extensions.register_stats(objects_quality.stats)
     extensions.register_maintenance(objects_misses.maintenance)
