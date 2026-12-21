@@ -158,6 +158,7 @@ from app.modules.objects.services import (
     require_key_free,
     require_refs_exist,
     require_unique_properties,
+    require_year_order,
 )
 from app.modules.ontology import managed
 from app.modules.ontology.models import ObjectInterface, ObjectType, PropertyDef, RelationType
@@ -2330,6 +2331,7 @@ def create_object(
     )
     key = normalize_key(object_type, payload.key)
     require_key_free(db, object_type, key, owner_workspace_id=owner_workspace_id)
+    require_year_order(payload.valid_from_year, payload.valid_to_year)
 
     defs = properties_of(db, object_type.id)
     properties = validate_properties(defs, payload.properties, apply_defaults=True)
@@ -2404,10 +2406,16 @@ def update_object(
         row.description = payload.description
     if payload.status is not None:
         row.status = require_choice(payload.status, OBJECT_STATUSES, what="상태")
-    if payload.valid_from_year is not None:
+    # **보낸 칸이면 null 도 쓴다** — 그쪽 끝이 열린다(시작은 처음부터, 끝은 지금도 유효). 안
+    # 보낸 칸은 그대로다. 예전에는 「안 보냄」 과 「비움」 을 가르지 않아 끝 연도를 비울 길이
+    # 없었다(SP ADR 0123 G12).
+    sent = payload.model_fields_set
+    if "valid_from_year" in sent:
         row.valid_from_year = payload.valid_from_year
-    if payload.valid_to_year is not None:
+    if "valid_to_year" in sent:
         row.valid_to_year = payload.valid_to_year
+    if {"valid_from_year", "valid_to_year"} & sent:
+        require_year_order(row.valid_from_year, row.valid_to_year)
 
     if payload.properties is not None:
         defs = properties_of(db, object_type.id)

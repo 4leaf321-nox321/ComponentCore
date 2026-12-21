@@ -113,6 +113,22 @@ def stored_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def require_year_order(valid_from_year: int | None, valid_to_year: int | None) -> None:
+    """유효 시작 연도가 끝 연도보다 늦으면 거절한다 — 그런 객체는 어느 해의 목록에도 안
+    든다(연도 기준 목록은 「시작 ≤ 그 해 ≤ 끝」 으로 거른다, `apply_year`). 비운 쪽은 열린
+    끝이다(SP ADR 0123 G12)."""
+    if (
+        valid_from_year is not None
+        and valid_to_year is not None
+        and valid_from_year > valid_to_year
+    ):
+        raise InvalidValue(
+            code("OBJECTS", 175),
+            f"시작 연도({valid_from_year})가 끝 연도({valid_to_year})보다 늦습니다. 유효 "
+            "연도는 시작 연도가 끝 연도와 같거나 그 앞이어야 합니다.",
+        )
+
+
 def require_key_free(
     db: Session,
     object_type: ObjectType,

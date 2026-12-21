@@ -271,6 +271,88 @@ for old, new in (
         body["base_updated_at"] = base_updated_at
     got = await _patch(ctx, f"/api/objects/{type_slug}/{object_id}", body) if body else None""",
     ),
+    # 연도를 **비우는 길**(`clear`, SP ADR 0123 G12)과, 고치기가 거절되면 별칭을 보내지 않고 그
+    # 거절을 돌려주는 것(SP ADR 0123 B6) — CompCore 백엔드도 null 로 연도를 비운다.
+    (
+        """    base_updated_at: str | None = None,
+) -> Any:
+    \"\"\"객체를 고친다 — **보낸 것만.**""",
+        """    base_updated_at: str | None = None,
+    clear: list[str] | None = None,
+) -> Any:
+    \"\"\"객체를 고친다 — **보낸 것만.**""",
+    ),
+    (
+        """    `valid_from_year` · `valid_to_year` 는 유효 연도.
+""",
+        """    `valid_from_year` · `valid_to_year` 는 유효 연도(끝 연도는 그해까지 유효 — 시작이 끝보다
+    늦으면 거절된다). 연도 인자의 `null` 은 「안 보냄」 이라, **연도를 비우려면 `clear` 에 그
+    이름을 적는다** — `clear=["valid_to_year"]` 면 끝이 열린다(단종을 취소해 「지금도 유효」),
+    `"valid_from_year"` 면 「처음부터」. 같은 연도를 값으로 주면서 비울 수는 없다.
+""",
+    ),
+    (
+        """    객체가 쓰는 별칭이면 거절된다.
+
+    `base_updated_at` 에는""",
+        """    객체가 쓰는 별칭이면 거절된다. 다른 칸과 함께 주면 **다른 칸을 저장한 뒤에** 따로
+    저장한다 — 다른 칸이 거절되면 별칭도 보내지 않고 그 거절을 돌려준다(아무것도 안 바뀐다).
+    다른 칸은 저장됐는데 별칭만 거절되면 답은 그 거절(`error`)에 **`saved`**(이미 저장된
+    객체)를 함께 싣는다 — 사람에게 「다른 칸은 저장됐고 별칭만 거절됐다」 고 전하고, 별칭은
+    까닭을 고쳐 `aliases` 만 다시 보낸다.
+
+    `base_updated_at` 에는""",
+    ),
+    (
+        """    if body and base_updated_at:
+        # 바꿀 것이 있을 때만 싣는다 — 이것만으로는 고칠 것이 없다.
+        body["base_updated_at"] = base_updated_at
+    got = await _patch(ctx, f"/api/objects/{type_slug}/{object_id}", body) if body else None
+    if aliases is not None:
+        async with _client(60) as client:
+            got = _unwrap(
+                await client.put(
+                    f"/api/objects/{type_slug}/{object_id}/aliases",
+                    json={"aliases": aliases},
+                    headers=_forward_headers(ctx),
+                )
+            )
+    return got if got is not None else {"ok": True, "message": "바꿀 것이 없었습니다"}""",
+        """    # 「안 보냄」 과 「비움」 을 가른다 — 비울 연도는 이름으로 받아 null 로 싣는다(서버가 그쪽
+    # 끝을 연다). 연도 인자의 None 은 「안 보냄」 이라, 이것이 없던 때는 AI 가 연도를 비울 길이
+    # 없었다.
+    clearable = ("valid_from_year", "valid_to_year")
+    for name in clear or []:
+        if name not in clearable:
+            return {"error": f"clear 에는 {' · '.join(clearable)} 만 적는다: {name!r}"}
+        if body.get(name) is not None:
+            return {"error": f"{name} 을(를) 값으로 주면서 비울 수 없다 — 하나만 적는다."}
+        body[name] = None
+    if body and base_updated_at:
+        # 바꿀 것이 있을 때만 싣는다 — 이것만으로는 고칠 것이 없다.
+        body["base_updated_at"] = base_updated_at
+    path = f"/api/objects/{type_slug}/{object_id}"
+    patched = await _patch(ctx, path, body) if body else None
+    if patched is None and aliases is None:
+        return {"ok": True, "message": "바꿀 것이 없었습니다"}
+    if aliases is None or (isinstance(patched, dict) and "error" in patched):
+        # 고치기가 거절됐으면(OBJECTS-0162 · 422) 별칭도 보내지 않는다 — 보내면 별칭만
+        # 저장되고, 그 답(옛 값이 든 객체)이 거절을 덮어 AI 는 「고쳤다」 고 말했다.
+        return patched
+    got = await _put(ctx, f"{path}/aliases", {"aliases": aliases})
+    if isinstance(patched, dict) and isinstance(got, dict) and "error" in got:
+        # 앞의 고치기는 이미 저장됐다 — 별칭의 거절만 돌려주면 저장된 변경이 가려진다.
+        got = {
+            **got,
+            "saved": patched,
+            "note": (
+                "별칭 말고 보낸 칸은 저장됐다(`saved`) — 별칭만 거절돼 그대로다. 사람에게 "
+                "둘을 함께 전하고, 별칭은 까닭을 고쳐 `aliases` 만 다시 보낸다(저장된 칸을 "
+                "다시 보내지 않는다)."
+            ),
+        }
+    return got""",
+    ),
     # 지표를 주면 **서버가 그 지표의 발생만** 센다(`metric=`, SP ADR 0102 §7). 전에는 내 모든 경보의
     # 최근 `limit` 개를 받아 여기서 걸러, 다른 지표가 자주 울리면 이 지표의 발생이 0건이 됐다.
     (
