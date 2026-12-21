@@ -740,13 +740,13 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
                         one.exclude || !(one.field === propertyKey && ranged.includes(one.op)),
                     )
                     // 9999년의 마지막 기간은 끝이 열렸다(`lt` 가 null) — 시작 하나로 건다.
-                    setConditions([
-                      ...rest,
+                    const bounds: Condition[] = [
                       { field: propertyKey, op: 'gte', value: range.gte },
-                      ...(range.lt === null
-                        ? []
-                        : [{ field: propertyKey, op: 'lt', value: range.lt }]),
-                    ])
+                    ]
+                    if (range.lt !== null) {
+                      bounds.push({ field: propertyKey, op: 'lt', value: range.lt })
+                    }
+                    setConditions([...rest, ...bounds])
                     setOffset(0)
                     return
                   }

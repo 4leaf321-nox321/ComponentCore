@@ -22,7 +22,6 @@ from sqlalchemy.orm import Session
 
 from app.modules.objects.models import ObjectAlias
 from app.shared.text import compare_key
-from tests.platform.test_ontology import _make_object
 from tests.platform.conftest import Signed
 from tests.platform.test_datasources import (  # noqa: F401 — plm 은 픽스처
     FakeOData,
@@ -32,6 +31,7 @@ from tests.platform.test_datasources import (  # noqa: F401 — plm 은 픽스�
     _vendor_type,
     plm,
 )
+from tests.platform.test_ontology import _make_object
 
 
 def _row(no: str, name: str, rating: int = 1) -> dict[str, Any]:
