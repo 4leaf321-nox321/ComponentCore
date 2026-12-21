@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.modules.accounts.models import User
 from app.modules.accounts.schemas import AccountOut
 from app.modules.auth import security
+from app.modules.auth import services as auth_services
 from app.shared.errors import AppError, Conflict, NotFound, code
 
 
@@ -111,6 +112,8 @@ def reset_password(db: Session, *, user_id: uuid.UUID) -> str:
     temporary = secrets.token_urlsafe(9)
     user.password_hash = security.hash_password(temporary)
     user.must_change_password = True
+    # 로그인 시도 제한(아이디마다)에 막힌 동안이어도 임시 비밀번호로 곧바로 들어오게.
+    auth_services.forget_login_failures(db, user.email)
     db.commit()
     return temporary
 

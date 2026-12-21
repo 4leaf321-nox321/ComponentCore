@@ -106,12 +106,15 @@ class AppError(Exception):
         *,
         status: int = 400,
         details: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.status = status
         self.details = details or {}
+        self.headers = headers or {}
+        """응답 머리글 — 429 의 `Retry-After` 처럼 봉투 밖에서 읽히는 것."""
 
 
 class NotFound(AppError):
@@ -160,7 +163,9 @@ def register_error_handlers(app: FastAPI) -> None:
             extra={"details": exc.details},
         )
         return JSONResponse(
-            status_code=exc.status, content=_body(exc.code, exc.message, exc.details)
+            status_code=exc.status,
+            content=_body(exc.code, exc.message, exc.details),
+            headers=exc.headers or None,
         )
 
     @app.exception_handler(RequestValidationError)

@@ -9,7 +9,12 @@ from __future__ import annotations
 from app.database import Base
 from app.modules.accounts.models import User
 from app.modules.audit.models import AccessLog, AuditEntry, RequestTiming
-from app.modules.auth.models import PersonalAccessToken, RefreshToken, SsoUsedJti
+from app.modules.auth.models import (
+    LoginThrottle,
+    PersonalAccessToken,
+    RefreshToken,
+    SsoUsedJti,
+)
 from app.modules.autopipe.models import AutoProfile, AutoProfileVersion, AutoRun
 from app.modules.bundles.models import BundleRun, BundleUndoEntry
 from app.modules.datasources.models import CoreSubscription, DataSource, DataSourceRun
@@ -84,6 +89,7 @@ __all__ = [
     "Jig",
     "JigVersion",
     "Job",
+    "LoginThrottle",
     "MetricAlert",
     "MetricAlertEvent",
     "MetricDef",

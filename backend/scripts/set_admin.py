@@ -18,6 +18,7 @@ import app.all_models  # noqa: F401
 from app.database import SessionLocal
 from app.modules.accounts.models import User
 from app.modules.auth import security
+from app.modules.auth import services as auth_services
 from app.modules.auth.models import RefreshToken
 
 
@@ -51,8 +52,8 @@ def main() -> int:
         user.is_system_admin = True
         user.status = "active"
         user.deleted_at = None
-        user.failed_logins = 0
-        user.last_failed_login_at = None
+        # 로그인 시도 제한(아이디마다)에 막힌 동안이어도 곧바로 들어오게.
+        auth_services.forget_login_failures(db, email)
         user.must_change_password = args.force_change
 
         revoked = 0
