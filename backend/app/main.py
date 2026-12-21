@@ -237,6 +237,12 @@ def register_platform() -> None:
     scopes.register_write_scope("/api/datasources/core-subscriptions", "ontology:write")
     scopes.register_write_scope("/api/metrics", "ontology:write")
     scopes.register_read_only_post("/api/metrics/plan")
+    # **경보의 「지금 확인」 도 읽기다**(`POST /api/metrics/{slug}/alerts/{id}/check`) —
+    # 지금 셀에서 결론을 세어 보이기만 하고 적지도 알리지도 않는다(`alert_routes`). 안 열면
+    # 읽기 도구(MCP `metric_alerts(check=True)`)가 `read` 만 고른 토큰으로 AUTH-0106 을
+    # 받았다(SP ADR 0123 B10). 사람마다 하는 쓰기(경보 걸기 · 고치기, 분석 저장, 알림 받기)는
+    # 그대로 지표 아래 쓰기라 `ontology:write` 다.
+    scopes.register_read_only_post_pattern("/api/metrics/*/alerts/*/check")
     scopes.register_write_scope("/api/review", "objects:write")
     scopes.register_read_only_post("/api/review/plan")
     # CompCore 의 것 — 레시피 검증 · 미리보기는 POST 지만 아무것도 안 바꾼다.
