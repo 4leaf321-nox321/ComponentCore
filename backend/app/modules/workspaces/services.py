@@ -910,19 +910,46 @@ def add_member(
     return _member_out(db, member)
 
 
-def manager_count(db: Session, workspace_id: uuid.UUID) -> int:
-    """이 부서의 관리자 수. **마지막 한 명을 빼거나 강등하지 않으려고** 센다 —
-    계정 화면의 소속 변경도 같은 셈을 쓴다."""
-    return (
-        db.scalar(
-            select(func.count())
-            .select_from(WorkspaceMember)
+def guard_last_manager(
+    db: Session, *, workspace_id: uuid.UUID, user_id: uuid.UUID, what: str
+) -> None:
+    """이 사람이 관리자에서 빠지면 **부서를 고칠 사람이 없어지는** 길을 막는다. 그렇게 된
+    부서는 시스템 관리자를 찾아가야만 풀린다(SP 539334d).
+
+    **정지 · 삭제한 계정은 남는 관리자로 세지 않는다** — 소속은 그대로여도 로그인하지 못한다.
+    함께 세던 때는 그런 계정 하나가 자리를 채워, 일하던 마지막 한 명이 말없이 빠졌다.
+
+    거꾸로 **그런 계정을 치우는 일은 막지 않는다** — 빠져도 고칠 사람은 그대로다. 관리자가
+    그 계정 하나뿐일 때만 막는다(다음 사람부터 지정하게).
+
+    **관리자 줄을 잠그고 센다.** 안 잠그면 관리자 둘이 같은 순간에 서로를 내릴 때 둘 다
+    「한 명 더 있다」 를 보고 둘 다 빠진다. 잠그면 뒤엣것이 앞엣것의 커밋을 기다렸다가 다시
+    읽는다 — 늘 같은 차례(user_id)로 잡아 서로 기다리지 않는다."""
+    managers = {
+        user.id: user.can_sign_in
+        for user in db.scalars(
+            select(User)
+            .join(WorkspaceMember, WorkspaceMember.user_id == User.id)
             .where(
                 WorkspaceMember.workspace_id == workspace_id,
                 WorkspaceMember.role == "manager",
             )
+            .order_by(WorkspaceMember.user_id)
+            .with_for_update(of=WorkspaceMember)
+            .execution_options(populate_existing=True)
         )
-        or 0
+    }
+    working = managers.pop(user_id, None)
+    if working is None:  # 관리자가 아니다
+        return
+    if any(managers.values()) or (managers and not working):
+        return
+    # 멤버 목록에는 그 계정들도 관리자로 보인다 — 왜 마지막인지 말한다.
+    uncounted = "(정지하거나 삭제한 계정은 세지 않습니다)" if managers else ""
+    raise Conflict(
+        code("WORKSPACES", 12),
+        f"부서의 마지막 관리자입니다{uncounted}. 다른 사용자를 관리자로 지정한 뒤에 "
+        f"{what}십시오.",
     )
 
 
@@ -941,13 +968,8 @@ def set_role(
     if member is None:
         raise NotFound(code("WORKSPACES", 11), "이 부서의 멤버가 아닙니다.")
 
-    # **마지막 관리자를 강등하지 않는다.** 그러면 그 부서는 아무도 못 고치는
-    # 상태가 되고, 복구는 시스템 관리자를 찾아가는 길밖에 없다.
-    if member.role == "manager" and role != "manager" and manager_count(db, workspace.id) <= 1:
-        raise Conflict(
-            code("WORKSPACES", 12),
-            "부서의 마지막 관리자입니다. 다른 사람을 관리자로 올린 뒤에 바꾸세요.",
-        )
+    if role != "manager":
+        guard_last_manager(db, workspace_id=workspace.id, user_id=user_id, what="바꾸")
 
     before = member.role
     member.role = role
@@ -972,11 +994,7 @@ def remove_member(
     member = membership_of(db, workspace_id=workspace.id, user_id=user_id)
     if member is None:
         raise NotFound(code("WORKSPACES", 11), "이 부서의 멤버가 아닙니다.")
-    if member.role == "manager" and manager_count(db, workspace.id) <= 1:
-        raise Conflict(
-            code("WORKSPACES", 12),
-            "부서의 마지막 관리자입니다. 다른 사람을 관리자로 올린 뒤에 빼세요.",
-        )
+    guard_last_manager(db, workspace_id=workspace.id, user_id=user_id, what="빼")
     _record_member(
         db,
         action=audit.WORKSPACE_MEMBER_REMOVED,
