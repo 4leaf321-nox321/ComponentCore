@@ -97,6 +97,9 @@ const FANOUTS = [10, 30, 100, 300, 500]
 const NODE_LIMITS = [300, 800, 1500, 3000, 10000, 20000]
 /** 타입별 목록의 한 쪽. */
 const BROWSE_PAGE = 20
+/** 시작점 찾기가 묻기 시작하는 글자 수 — 서버(`graph/search`)는 이보다 짧으면 빈 결과를 준다
+ *  (한 글자는 거의 모든 행이 걸린다). 그때 「맞는 것이 없습니다」 라고 하면 없는 줄 안다. */
+const SEARCH_MIN = 2
 const FOCUS_RING = '#f59e0b'
 
 /** 탐색 그림이 든 것 — 여러 응답을 합친 결과. */
@@ -1648,7 +1651,7 @@ function SeedPanel({
 
   useEffect(() => {
     const needle = text.trim()
-    if (!needle) {
+    if (needle.length < SEARCH_MIN) {
       setHits([])
       setSearching(false)
       return
@@ -1742,7 +1745,10 @@ function SeedPanel({
           <Loader2 className="text-muted-foreground absolute top-2 right-2 size-4 animate-spin" />
         )}
       </div>
-      {text.trim() && !searching && hits.length === 0 && (
+      {text.trim() && text.trim().length < SEARCH_MIN && (
+        <p className="text-muted-foreground text-xs">{SEARCH_MIN}글자 이상 입력하면 검색합니다.</p>
+      )}
+      {text.trim().length >= SEARCH_MIN && !searching && hits.length === 0 && (
         <p className="text-muted-foreground text-xs">맞는 것이 없습니다.</p>
       )}
       {hits.length > 0 && (
