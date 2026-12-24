@@ -414,6 +414,19 @@ class HistoryEntryOut(BaseModel):
     """여럿 골라 고치기로 **같이 바뀐** 기록이면 그 묶음. 한 번에 되돌리는 입구다."""
 
 
+class HistoryPageOut(BaseModel):
+    """이력의 한 쪽 — 최근 것이 앞(SP ADR 0123 L3)."""
+
+    items: list[HistoryEntryOut]
+    total: int
+    """그 갈래(`kind`)의 전체 기록 수."""
+    counts: dict[str, int]
+    """갈래마다 기록 수 — `object`(값 기록) · `relation`(관계 기록)."""
+    limit: int
+    next_before: uuid.UUID | None
+    """더 오래된 기록이 있으면 다음 쪽의 `before`, 없으면 null."""
+
+
 class RestoreRequest(BaseModel):
     entry_id: uuid.UUID
     base_updated_at: datetime | None = None

@@ -6,7 +6,7 @@ StandardPlatform `6e5a773` 의 `mcp_server/guide/GUIDE.md` 에서 `port_from_sp.
 키트(SP 의 것)는 쓰지 않는다.
 
 주제 구분자: `<!--@ 주제이름 -->`. 순서는 상관없다. -->
-GUIDE_VERSION: 2026-11-29a
+GUIDE_VERSION: 2026-12-25a
 
 <!--@ overview -->
 ## 무엇을 하려는가 → 어떤 도구
@@ -39,7 +39,7 @@ GUIDE_VERSION: 2026-11-29a
 | 객체 하나 자세히(관련 객체까지) | `object_get` | 긴 글 칸은 6,000자씩 — `clipped` 면 `text_from` 으로 이어 읽는다 |
 | **보고서에 묻기** — 「모델 X 의 강성 해석 보고서」 「지난 분기 CAE 보고서 요지」 | `ontology_guide(topic="reports")` → `objects_list(<보고서 타입>, q=)` → `object_get` | 목록의 본문은 앞부분뿐. 답에 원문 주소(`url`)를 붙이고, 「원본에서 내려감」 이면 그렇게 말한다 |
 | **비슷한 과거 사례** — 「이 이슈와 비슷한 보고」 「이 부품 · 메커니즘 조합을 다룬 것」 | `objects_similar(type_slug, object_id=)` 또는 `tags={참조 칸: [id]}` | 축 태그가 겹친 것 — 드문 태그가 겹칠수록 위. `shared`(왜 비슷한가)를 함께 말하고, 본문 비교는 `object_get` 으로 읽어서 |
-| 언제 누가 무엇을 바꿨나 — 이 객체 | `object_history` | 되돌리기는 `object_restore(entry_id)` — **시점은 사람이 정한다** |
+| 언제 누가 무엇을 바꿨나 — 이 객체 | `object_history` | **쪽으로 온다** — `next_before` 로 이어 읽고, 관계 기록이 많으면 `kind="object"`. 되돌리기는 `object_restore(entry_id)` — **시점은 사람이 정한다** |
 | 어제 무슨 일이 있었나 — 전체 | `audit_recent` | **부서 관리자 이상.** 시간 · 사람으로는 못 거른다 — 최근 것부터 받아 본다 |
 | 계층(트리)을 한 단계씩 | `object_tree(parent=)` | 깊이 전부는 `rdf_query` 의 `+` 경로 |
 | **이것과 이어진 것들**(한 걸음 너머) | `graph_neighbors(object_id, depth=, relations=, types=)` | 화면의 지식 그래프와 같은 길. **`truncated` 면 잘린 것** — 좁혀서 다시 |
@@ -449,9 +449,12 @@ objects_summary("equip", group_by="type")        # 어느 타입이 몇 건
   면 field `<키>`, 다른 타입의 칸이면 그 주소, key 가 null 이면 `empty`. **날짜 칸은 `range` 로** —
   `{field, op: "gte", value: range.gte}` 와 `{op: "lt", value: range.lt}` 둘(`eq` 는 0건).
 
-`object_history(type_slug, object_id)` — 언제·누가·어느 칸을 전→후. 값 기록의
-`snapshot` 이 그 시점의 값 전체다. 되돌리기는 `object_restore(entry_id)` — 그 `snapshot` 을
-사람에게 보이고 그가 고른 시점으로만.
+`object_history(type_slug, object_id, limit=, before=, kind=)` — 언제·누가·어느 칸을 전→후.
+**쪽으로 온다** — 최근 것부터 `limit`(200 까지)건, `next_before` 가 있으면 `before=` 로 이어
+읽는다. 끝까지 안 읽었으면 「처음부터 그 값이었다」 고 답하지 않는다. 관계 기록이 수만 건인
+객체는 `counts` 를 먼저 보고 `kind="object"`(값 기록만) · `kind="relation"`(관계 기록만)으로
+넘긴다. 값 기록의 `snapshot` 이 그 시점의 값 전체다. 되돌리기는 `object_restore(entry_id)` —
+그 `snapshot` 을 사람에게 보이고 그가 고른 시점으로만.
 
 `object_references(type_slug, object_id)` — 이 객체를 가리키는 속성·관계. 지우거나
 합치기 전에 본다. `hidden_*` 는 남의 부서 것이라 수만 온다 — 0 이 아니면 지우지 않는다.

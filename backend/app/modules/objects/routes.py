@@ -96,6 +96,7 @@ from app.modules.objects.schemas import (
     GroupOptionOut,
     HistoryBatchOut,
     HistoryEntryOut,
+    HistoryPageOut,
     HomeMetricOut,
     HomeWidgetOut,
     ImportPlanOut,
@@ -176,7 +177,7 @@ from app.modules.workspaces.models import Workspace
 from app.shared import audit, sheets
 from app.shared.auth import current_user
 from app.shared.errors import AppError, Conflict, Forbidden, NotFound, code
-from app.shared.pagination import clamp_limit
+from app.shared.pagination import MAX_LIMIT, clamp_limit
 from app.shared.permissions import (
     my_workspace_ids,
     require_owner_edit,
@@ -2724,32 +2725,83 @@ def object_references(
     )
 
 
+def _history_entry_out(one: history.Entry) -> HistoryEntryOut:
+    return HistoryEntryOut(
+        id=one.id,
+        at=one.at,
+        actor_label=one.actor_label,
+        action=one.action,
+        reason=one.reason,
+        kind=one.kind,
+        changes=one.changes,
+        relation=one.relation,
+        snapshot=SnapshotOut(**vars(one.snapshot)) if one.snapshot else None,
+        batch=HistoryBatchOut(**one.batch) if one.batch else None,
+    )
+
+
 @router.get("/{type_slug}/{object_id}/history", response_model=list[HistoryEntryOut])
 def object_history(
     type_slug: str,
     object_id: uuid.UUID,
+    response: Response,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> list[HistoryEntryOut]:
     """이 객체의 이력 — 최근 것이 앞. **볼 수 있는 사람은 누구나** — 「이 값이 어디서
-    왔나」 는 그 값을 쓰는 사람의 물음이지 관리자의 물음이 아니다."""
+    왔나」 는 그 값을 쓰는 사람의 물음이지 관리자의 물음이 아니다.
+
+    **최근 것부터 쪽 상한(`MAX_LIMIT`)까지** — 더 오래된 기록이 있으면 머리
+    `X-Truncated: true` 와 다음 쪽의 `X-Next-Before` 가 붙는다(`X-Total` 은 전체 기록 수).
+    쪽으로 읽는 길은 `GET .../history/page` 다. 전에는 상한 없이 전부를 읽어, 관계 기록이
+    수만 건인 객체는 이력을 열 때마다 수십 MB 응답이 나갔다(SP ADR 0123 L3)."""
     object_type = _type(db, type_slug)
     row = _visible(db, user, object_type, object_id)
-    return [
-        HistoryEntryOut(
-            id=one.id,
-            at=one.at,
-            actor_label=one.actor_label,
-            action=one.action,
-            reason=one.reason,
-            kind=one.kind,
-            changes=one.changes,
-            relation=one.relation,
-            snapshot=SnapshotOut(**vars(one.snapshot)) if one.snapshot else None,
-            batch=HistoryBatchOut(**one.batch) if one.batch else None,
-        )
-        for one in history.history_of(db, row, viewer=user)
-    ]
+    page = history.history_page(db, row, viewer=user, limit=MAX_LIMIT)
+    response.headers["X-Total"] = str(page.total)
+    response.headers["X-Truncated"] = "true" if page.next_before else "false"
+    if page.next_before is not None:
+        response.headers["X-Next-Before"] = str(page.next_before)
+    return [_history_entry_out(one) for one in page.entries]
+
+
+@router.get("/{type_slug}/{object_id}/history/page", response_model=HistoryPageOut)
+def object_history_page(
+    type_slug: str,
+    object_id: uuid.UUID,
+    limit: int | None = Query(default=None, description="쪽 크기 — 기본 50, 200 까지"),
+    before: uuid.UUID | None = Query(
+        default=None,
+        description=(
+            "앞 쪽 응답의 `next_before` — 그 기록보다 오래된 것부터. 비우면 최근 것부터."
+        ),
+    ),
+    kind: str = Query(
+        default="all",
+        pattern="^(all|object|relation)$",
+        description=(
+            "`object` 는 값 기록(이 객체의 값 · 첨부)만, `relation` 은 관계 기록(이 객체가 "
+            "한쪽 끝인 관계 · 링크)만"
+        ),
+    ),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> HistoryPageOut:
+    """이 객체의 이력을 **쪽으로** — 최근 것이 앞, `next_before` 가 있으면 더 오래된 기록이
+    있다. `total` 은 그 갈래의 전체 기록 수, `counts` 는 값 기록(`object`) · 관계 기록
+    (`relation`) 수 — 관계 기록이 많은 객체는 `kind=object` 로 값 기록만 넘긴다. 그 시점의
+    값(`snapshot`)은 지금 값에서 그 쪽까지만 거꾸로 되짚는다. 볼 수 있는 사람은 누구나."""
+    object_type = _type(db, type_slug)
+    row = _visible(db, user, object_type, object_id)
+    size = clamp_limit(limit)
+    page = history.history_page(db, row, viewer=user, limit=size, before=before, kind=kind)
+    return HistoryPageOut(
+        items=[_history_entry_out(one) for one in page.entries],
+        total=page.total,
+        counts=page.counts,
+        limit=size,
+        next_before=page.next_before,
+    )
 
 
 @router.post("/{type_slug}/{object_id}/restore", response_model=ObjectOut)

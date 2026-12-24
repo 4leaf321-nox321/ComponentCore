@@ -1368,12 +1368,33 @@ async def object_get(ctx: Context, type_slug: str, object_id: str, text_from: in
 
 
 @tool()
-async def object_history(ctx: Context, type_slug: str, object_id: str) -> Any:
+async def object_history(
+    ctx: Context,
+    type_slug: str,
+    object_id: str,
+    limit: int = 50,
+    before: str | None = None,
+    kind: str = "all",
+) -> Any:
     """객체의 **변경 이력** — 최근 것이 앞. 언제·누가·어느 칸을 전→후, 관계를 맺고 끊은 것.
+
+    **쪽으로 온다**: `{items, total, counts, limit, next_before}`. `items` 는 최근 것부터
+    `limit`(기본 50, 200 까지)건이고, `next_before` 가 있으면 더 오래된 기록이 있다 —
+    `before=<next_before>` 로 다시 부른다. 끝까지 안 읽었으면 「처음부터 그 값이었다」 고
+    답하지 않는다. `counts` 는 값 기록(`object`) · 관계 기록(`relation`) 수다 — 많이 이어진
+    객체(공통 부품 · 공급사)는 관계 기록이 수만 건이라, 「작년엔 무슨 값이었나」 는
+    `kind="object"`(값 기록만)로, 「언제 무엇과 이어졌나」 는 `kind="relation"` 으로 넘긴다.
 
     값 기록에는 `snapshot`(그 시점의 값 전체)이 붙는다. 되돌리기는 `object_restore(entry_id)` —
     **어느 시점으로 갈지는 사람이 정한다**(저장과 같은 검증을 거친다)."""
-    return await _get(ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/history")
+    params: list[tuple[str, Any]] = [("limit", limit)]
+    if before:
+        params.append(("before", before))
+    if kind and kind != "all":
+        params.append(("kind", kind))
+    return await _get(
+        ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/history/page", params=params
+    )
 
 
 @tool()

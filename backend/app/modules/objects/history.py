@@ -22,11 +22,12 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
@@ -154,22 +155,34 @@ def _split_properties(
     return out
 
 
-def _entries(db: Session, row: ObjectInstance) -> list[AuditEntry]:
-    """이 객체에 걸린 기록 전부, 오래된 것부터."""
+#: 관계 기록이 남는 표 — 양 끝 id(`src` · `dst`)로 남는다. 원 표와 이은 선(`object_links`)도
+#: 같은 모양이라 이력에 함께 선다.
+RELATION_TABLES = ("object_relations", "object_links")
+#: 이력을 고르는 갈래 — 전부 · 값 기록(이 객체의 기록 — 값 · 첨부) · 관계 기록(이 객체가
+#: 한쪽 끝인 관계 · 링크). 줄의 `kind` 와 같은 말이다.
+KINDS = ("all", "object", "relation")
+
+
+def _where(row: ObjectInstance, kind: str = "all") -> ColumnElement[bool]:
+    """이 객체에 걸린 기록 — `kind` 갈래(`KINDS`)만."""
+    own = (AuditEntry.target_table == "objects") & (AuditEntry.target_id == row.id)
+    if kind == "object":
+        return own
     mine = str(row.id)
+    ends = AuditEntry.target_table.in_(RELATION_TABLES) & or_(
+        AuditEntry.changes["src"].astext == mine,
+        AuditEntry.changes["dst"].astext == mine,
+    )
+    if kind == "relation":
+        return ends
+    return or_(own, ends)
+
+
+def _entries(db: Session, row: ObjectInstance, kind: str = "all") -> list[AuditEntry]:
+    """이 객체에 걸린 기록 전부, 오래된 것부터."""
     stmt = (
         select(AuditEntry)
-        .where(
-            or_(
-                (AuditEntry.target_table == "objects") & (AuditEntry.target_id == row.id),
-                # 원 표와 이은 선(`object_links`)도 같은 모양으로 남는다 — 이력에 함께.
-                AuditEntry.target_table.in_(("object_relations", "object_links"))
-                & or_(
-                    AuditEntry.changes["src"].astext == mine,
-                    AuditEntry.changes["dst"].astext == mine,
-                ),
-            )
-        )
+        .where(_where(row, kind))
         # created_at 은 트랜잭션 시작 시각이라 한 트랜잭션 안에서는 같다 — 넣은 차례(seq)로.
         .order_by(AuditEntry.seq.asc())
     )
@@ -258,12 +271,134 @@ def _hidden_ends(
     return {str(one) for one in system.hidden_objects(db, viewer, ends)}
 
 
-def history_of(db: Session, row: ObjectInstance, *, viewer: User | None = None) -> list[Entry]:
-    """이력 — 최근 것이 앞. 값 기록마다 그 시점의 값을 붙인다. `viewer` 를 주면 관계 기록의
-    저쪽 끝이 그 사람이 못 보는 객체일 때 이름을 가린다."""
-    rows = _entries(db, row)
+def _newer_values(db: Session, row: ObjectInstance, after_seq: int) -> list[dict[str, Any]]:
+    """`after_seq` 보다 뒤의 **값 기록**의 `changes`(최근 것이 앞) — 지금 값에서 그 자리까지
+    되짚는 데만 쓴다. 관계 기록은 값을 안 바꿔 읽지 않는다 — 관계가 수만 건인 객체의 뒤쪽
+    쪽에서도 이것은 값 기록 수만큼이다."""
+    found = db.scalars(
+        select(AuditEntry.changes)
+        .where(_where(row, "object"), AuditEntry.seq > after_seq)
+        .order_by(AuditEntry.seq.desc())
+    )
+    return [one or {} for one in found]
+
+
+def _back(running: dict[str, Any], changes: dict[str, Any]) -> None:
+    """값 기록 하나를 거꾸로 — `running`(그 기록 직후의 값)을 그 기록 직전의 값으로 고친다."""
+    for name in STATE_FIELDS:
+        change = changes.get(name)
+        if isinstance(change, dict) and "before" in change:
+            running[name] = (
+                _properties_before(running["properties"], change)
+                if name == "properties"
+                else change["before"]
+            )
+
+
+def history_of(
+    db: Session, row: ObjectInstance, *, viewer: User | None = None, kind: str = "all"
+) -> list[Entry]:
+    """이력 **전부** — 최근 것이 앞. 값 기록마다 그 시점의 값을 붙인다. `viewer` 를 주면 관계
+    기록의 저쪽 끝이 그 사람이 못 보는 객체일 때 이름을 가린다.
+
+    상한이 없다 — 화면 · API 는 쪽으로 읽는다(`history_page`, SP ADR 0123 L3)."""
+    return _build(db, row, viewer, _entries(db, row, kind))
+
+
+@dataclass
+class HistoryPage:
+    """이력의 한 쪽(`history_page`)."""
+
+    entries: list[Entry]
+    """최근 것이 앞 — `limit` 건까지."""
+    total: int
+    """그 갈래(`kind`)의 기록 수 — 쪽과 상관없이 전부."""
+    counts: dict[str, int]
+    """갈래마다 기록 수 — `object`(값 기록) · `relation`(관계 기록)."""
+    next_before: uuid.UUID | None
+    """더 오래된 기록이 있으면 다음 쪽의 `before`(이 쪽의 맨 끝 기록), 없으면 None."""
+
+
+def history_page(
+    db: Session,
+    row: ObjectInstance,
+    *,
+    viewer: User | None = None,
+    limit: int,
+    before: uuid.UUID | None = None,
+    kind: str = "all",
+) -> HistoryPage:
+    """이력의 **한 쪽** — 최근 것부터 `limit` 건, `before` 를 주면 그 기록보다 오래된 것부터.
+
+    많이 이어진 객체(여러 조립품에 드는 공통 부품 · 공급사)는 관계 기록이 수만 건이다 — 전에는
+    이력을 열 때마다 그 전부를 읽고 줄마다 그 시점의 값과 이름 가리기를 셈해 한 응답에
+    실었다(SP ADR 0123 L3). 이제 고르는 것은 그 쪽의 기록뿐이고, 그 시점의 값은 지금 값에서
+    **그 쪽까지만** 거꾸로 되짚는다(그 사이의 값 기록만 가볍게 읽는다, `_newer_values`).
+    `kind` 로 값 기록 · 관계 기록을 따로 넘긴다 — 관계 기록에 묻힌 값 기록을 찾으러 수만 줄을
+    넘기지 않게. 수(`total` · `counts`)는 쪽마다 센다."""
+    cut: int | None = None
+    if before is not None:
+        cut = db.scalar(select(AuditEntry.seq).where(AuditEntry.id == before, _where(row)))
+        if cut is None:
+            raise NotFound(
+                code("OBJECTS", 61),
+                "그 기록을 찾을 수 없습니다. `before`는 이 객체 이력의 기록 id(앞 쪽의 "
+                "`next_before`)입니다.",
+            )
+    picked = select(AuditEntry.seq).where(_where(row, kind))
+    if cut is not None:
+        picked = picked.where(AuditEntry.seq < cut)
+    # `OFFSET 0` — 맞는 기록을 먼저 찾고(객체 id · 양 끝 색인) 그 안에서 최근 것을 자른다.
+    # 감싸지 않으면 플래너가 seq 색인을 거꾸로 훑으며 맞는 줄을 찾을 수 있고, 기록이
+    # 오래전에만 있는 객체면 그 뒤에 쌓인 감사 기록 전부를 지난다.
+    found = picked.offset(0).subquery()
+    seqs = list(db.scalars(select(found.c.seq).order_by(found.c.seq.desc()).limit(limit + 1)))
+    more = len(seqs) > limit
+    seqs = seqs[:limit]
+    rows = (
+        list(
+            db.scalars(
+                select(AuditEntry)
+                .where(AuditEntry.seq.in_(seqs))
+                .order_by(AuditEntry.seq.asc())
+            )
+        )
+        if seqs
+        else []
+    )
+    newer: Sequence[dict[str, Any]] = ()
+    if any(one.target_table == "objects" for one in rows):
+        newer = _newer_values(db, row, seqs[0])
+    entries = _build(db, row, viewer, rows, newer)
+    counts = {
+        name: int(
+            db.scalar(select(func.count()).select_from(AuditEntry).where(_where(row, name)))
+            or 0
+        )
+        for name in ("object", "relation")
+    }
+    return HistoryPage(
+        entries=entries,
+        total=sum(counts.values()) if kind == "all" else counts[kind],
+        counts=counts,
+        next_before=entries[-1].id if more and entries else None,
+    )
+
+
+def _build(
+    db: Session,
+    row: ObjectInstance,
+    viewer: User | None,
+    rows: list[AuditEntry],
+    newer: Sequence[dict[str, Any]] = (),
+) -> list[Entry]:
+    """`rows`(오래된 것부터)를 이력 줄로 — 최근 것이 앞. `newer` 는 `rows` 보다 뒤의 값
+    기록(`_newer_values`)이다 — 지금 값에서 `rows` 의 맨 뒤 기록까지 거꾸로 되짚는 데만
+    쓴다."""
     # 거꾸로 — 지금 값에서 출발해 각 기록의 before 를 대며 앞으로 간다.
     running: dict[str, Any] = audit_state(row)
+    for changes in newer:
+        _back(running, changes)
     workspaces = _workspace_names(db, rows)
     hidden = _hidden_ends(db, viewer, rows, str(row.id))
     out: list[Entry] = []
@@ -281,14 +416,7 @@ def history_of(db: Session, row: ObjectInstance, *, viewer: User | None = None) 
                 valid_from_year=running["valid_from_year"],
                 valid_to_year=running["valid_to_year"],
             )
-            for name in STATE_FIELDS:
-                change = changes.get(name)
-                if isinstance(change, dict) and "before" in change:
-                    running[name] = (
-                        _properties_before(running["properties"], change)
-                        if name == "properties"
-                        else change["before"]
-                    )
+            _back(running, changes)
         relation = None
         if not is_object:
             outgoing = changes.get("src") == str(row.id)
@@ -350,12 +478,16 @@ def _batch_of(changes: dict[str, Any]) -> dict[str, Any] | None:
 def snapshot_at(
     db: Session, row: ObjectInstance, entry_id: uuid.UUID
 ) -> tuple[Entry, Snapshot]:
-    for entry in history_of(db, row):
-        if entry.id == entry_id:
-            if entry.snapshot is None:
-                raise Conflict(code("OBJECTS", 60), "관계 기록에는 되돌릴 값이 없습니다.")
-            return entry, entry.snapshot
-    raise NotFound(code("OBJECTS", 61), "그 기록을 찾을 수 없습니다.")
+    """그 기록 직후의 값 — 지금 값에서 **그 기록까지만** 거꾸로 되짚는다(그 뒤의 값 기록만
+    읽는다). 전에는 이력 전부(관계 기록까지)를 읽고 그중에서 찾았다(SP ADR 0123 L3)."""
+    found = db.scalar(select(AuditEntry).where(AuditEntry.id == entry_id, _where(row)))
+    if found is None:
+        raise NotFound(code("OBJECTS", 61), "그 기록을 찾을 수 없습니다.")
+    if found.target_table != "objects":
+        raise Conflict(code("OBJECTS", 60), "관계 기록에는 되돌릴 값이 없습니다.")
+    entry = _build(db, row, None, [found], _newer_values(db, row, found.seq))[0]
+    assert entry.snapshot is not None  # 값 기록이면 늘 있다(`_build`)
+    return entry, entry.snapshot
 
 
 #: 저장값의 파이썬 모양 — 종류마다. 그때 값이 지금 종류의 모양이 아니면 종류가 바뀐 것이다.

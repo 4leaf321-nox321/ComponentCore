@@ -202,3 +202,17 @@ def test_정의_가져오기와_복원은_적용할_때만_미리_본_지문을_
     asyncio.run(ontology.ontology_restore(ctx, "s1", apply=True, expected_fingerprint="fp"))
     assert seen[-1].url.path == "/api/ontology/snapshots/s1/restore"
     assert dict(seen[-1].url.params) == {"dry_run": "false", "expected_fingerprint": "fp"}
+
+
+def test_이력은_쪽으로_읽고_다음_쪽과_갈래를_건넨다() -> None:
+    """관계 기록이 수만 건인 객체의 이력을 한 번에 받지 않는다(SP ADR 0123 L3)."""
+    body = {"items": [], "total": 0, "counts": {}, "limit": 50, "next_before": None}
+    seen = _serve(lambda _r: httpx.Response(200, json=body))
+    asyncio.run(ontology.object_history(_ctx(), "part", "bolt"))
+    assert seen[0].url.path == "/api/objects/part/bolt/history/page"
+    assert dict(seen[0].url.params) == {"limit": "50"}
+    ctx = _ctx()
+    asyncio.run(
+        ontology.object_history(ctx, "part", "bolt", limit=200, before="e-12", kind="object")
+    )
+    assert dict(seen[1].url.params) == {"limit": "200", "before": "e-12", "kind": "object"}

@@ -458,6 +458,75 @@ for old, new in (
     쓴 칸이 받은 행에 없음 · 원천에 새 칸)도 `errors` 에 한 줄씩 온다 — 거울 소스는 그때 적용을
     멈춘다. 시스템 관리자만.\"\"\"""",
     ),
+    # 묶음 되돌리기가 남겨 두는 줄과 되돌릴 수 없는 판(SP ADR 0123 E1 · E2 · E3 · E6 — CompCore
+    # 백엔드도 그대로 한다).
+    (
+        """    없다 — 이미 되돌렸거나 보관 기간(30일)이 지나 기록을 지웠다.\"\"\"""",
+        """    없다 — 이미 되돌렸거나, 보관 기간(30일)이 지나 기록을 지웠거나, 병합만 한 판이다.\"\"\"""",
+    ),
+    (
+        """    되돌리지 않는 줄은 `unchanged` 로 이유가 적혀 온다: 그 사이 남이 고친 줄, 밖에서
+    가리키는 것이 생긴 객체, 합치기(참조를 옮긴 것이라 손으로 되돌린다). 그 목록도 함께
+    사람에게 보여 준다 — 「되돌렸다」 만 말하면 남은 것을 아무도 모른다.\"\"\"""",
+        """    되돌리지 않는 줄은 `unchanged` 로 이유가 적혀 온다: 그 사이 남이 고친 객체 · 관계, 밖에서
+    가리키는 것이 생긴 객체, 다른 객체가 병합된 객체, 되살리면 식별자 · 유일 값이 다른 객체와
+    겹치거나 사라진 객체를 가리키게 되는 줄, 합치기(참조를 옮긴 것이라 손으로 되돌린다). 그
+    목록도 함께 사람에게 보여 준다 — 「되돌렸다」 만 말하면 남은 것을 아무도 모른다.\"\"\"""",
+    ),
+    # 코호트 행렬이 펴는 칸에도 상한이 있다(SP ADR 0123 C1, CompCore `metrics/query.py`).
+    (
+        """      짝지어졌을 때 — 판매 대수).
+""",
+        """      짝지어졌을 때 — 판매 대수). 칸(코호트 x 경과)이 상한을 넘으면 **최근 코호트 · 앞쪽
+      경과만** 싣고 `truncated` 와 `trimmed`(`cohorts_total` x `ages_total` — 자르기 전의
+      칸, `dropped_count` — 싣지 않은 칸의 기록 수)를 준다. 앞선 코호트는 `cohort_to`(실은
+      첫 코호트) · `cohort_from` 으로 좁혀 다시 묻고, 빈 칸 없이 셀만 보려면
+      `shape="table", by=["cohort", "age"]`.
+""",
+    ),
+    (
+        """      비었거나 못 읽어 기간이 없는 기록 수, `truncated` 는 상한에서 잘렸다는 뜻 — 좁혀서 다시.
+""",
+        """      비었거나 못 읽어 기간이 없는 기록 수, `truncated` 는 상한에서 잘렸다는 뜻 — 좁혀서 다시.
+      코호트에 `trimmed` 가 있으면 「최근 코호트 N개 · 경과 M칸만」 이라고 밝히고,
+      `dropped_count` 가 몇 건뿐이면 판매일 같은 코호트 날짜를 잘못 넣은 기록일 수 있다고
+      함께 말한다.
+""",
+    ),
+    # 객체 이력은 쪽으로 읽는다(SP ADR 0123 L3, CompCore `GET .../history/page`).
+    (
+        """async def object_history(ctx: Context, type_slug: str, object_id: str) -> Any:
+    \"\"\"객체의 **변경 이력** — 최근 것이 앞. 언제·누가·어느 칸을 전→후, 관계를 맺고 끊은 것.
+""",
+        """async def object_history(
+    ctx: Context,
+    type_slug: str,
+    object_id: str,
+    limit: int = 50,
+    before: str | None = None,
+    kind: str = "all",
+) -> Any:
+    \"\"\"객체의 **변경 이력** — 최근 것이 앞. 언제·누가·어느 칸을 전→후, 관계를 맺고 끊은 것.
+
+    **쪽으로 온다**: `{items, total, counts, limit, next_before}`. `items` 는 최근 것부터
+    `limit`(기본 50, 200 까지)건이고, `next_before` 가 있으면 더 오래된 기록이 있다 —
+    `before=<next_before>` 로 다시 부른다. 끝까지 안 읽었으면 「처음부터 그 값이었다」 고
+    답하지 않는다. `counts` 는 값 기록(`object`) · 관계 기록(`relation`) 수다 — 많이 이어진
+    객체(공통 부품 · 공급사)는 관계 기록이 수만 건이라, 「작년엔 무슨 값이었나」 는
+    `kind="object"`(값 기록만)로, 「언제 무엇과 이어졌나」 는 `kind="relation"` 으로 넘긴다.
+""",
+    ),
+    (
+        """    return await _get(ctx, f"/api/objects/{type_slug}/{object_id}/history")""",
+        """    params: list[tuple[str, Any]] = [("limit", limit)]
+    if before:
+        params.append(("before", before))
+    if kind and kind != "all":
+        params.append(("kind", kind))
+    return await _get(
+        ctx, f"/api/objects/{type_slug}/{object_id}/history/page", params=params
+    )""",
+    ),
 ):
     assert text.count(old) == 1, old[:60]
     text = text.replace(old, new)
@@ -674,7 +743,23 @@ for old, new in (
         "- `conditions` 는 화면의 조건 줄과 같다 — **조건끼리는 모두 AND**(같은 칸에 둘을 걸어도 AND —\n"
         "  `gte 10` + `lte 20` 이 범위다). 한 칸의 「A 또는 B」 는 `in` 의 값 `A|B` 로 쓴다:",
     ),
-    ("GUIDE_VERSION: 2026-10-10b", "GUIDE_VERSION: 2026-11-29a"),
+    # 객체 이력은 쪽으로 온다(SP ADR 0123 L3, 도구 설명과 같은 고침).
+    (
+        "| 언제 누가 무엇을 바꿨나 — 이 객체 | `object_history` | 되돌리기는 `object_restore(entry_id)` — **시점은 사람이 정한다** |",
+        '| 언제 누가 무엇을 바꿨나 — 이 객체 | `object_history` | **쪽으로 온다** — `next_before` 로 이어 읽고, 관계 기록이 많으면 `kind="object"`. 되돌리기는 `object_restore(entry_id)` — **시점은 사람이 정한다** |',
+    ),
+    (
+        "`object_history(type_slug, object_id)` — 언제·누가·어느 칸을 전→후. 값 기록의\n"
+        "`snapshot` 이 그 시점의 값 전체다. 되돌리기는 `object_restore(entry_id)` — 그 `snapshot` 을\n"
+        "사람에게 보이고 그가 고른 시점으로만.\n",
+        "`object_history(type_slug, object_id, limit=, before=, kind=)` — 언제·누가·어느 칸을 전→후.\n"
+        "**쪽으로 온다** — 최근 것부터 `limit`(200 까지)건, `next_before` 가 있으면 `before=` 로 이어\n"
+        "읽는다. 끝까지 안 읽었으면 「처음부터 그 값이었다」 고 답하지 않는다. 관계 기록이 수만 건인\n"
+        '객체는 `counts` 를 먼저 보고 `kind="object"`(값 기록만) · `kind="relation"`(관계 기록만)으로\n'
+        "넘긴다. 값 기록의 `snapshot` 이 그 시점의 값 전체다. 되돌리기는 `object_restore(entry_id)` —\n"
+        "그 `snapshot` 을 사람에게 보이고 그가 고른 시점으로만.\n",
+    ),
+    ("GUIDE_VERSION: 2026-10-10b", "GUIDE_VERSION: 2026-12-25a"),
 ):
     assert guide.count(old) == 1, old[:60]
     guide = guide.replace(old, new)
