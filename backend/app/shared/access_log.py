@@ -1,11 +1,13 @@
 """접근 로그 미들웨어 — 상태를 바꾸는 요청과 로그인만 남긴다.
 
 기록은 요청 처리와 별개 세션에서 한다. 로그를 남기다 실패해도 사용자의 요청은 성공해야 한다.
+**줄은 모아 넣는다**(`writer`, 아래) — 요청 시간 기록과 같은 틀(`shared/request_timing.py`).
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -13,8 +15,19 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.database import SessionLocal
 from app.modules.audit.models import AccessLog
 from app.shared.request_context import get_request_id
+from app.shared.request_timing import BatchWriter
 
 logger = logging.getLogger(__name__)
+
+#: 접근 로그 줄을 **모아서** 넣는다 — 요청 시간 기록과 같은 틀(`shared/request_timing.py`).
+#:
+#: 요청마다 루프 위에서 세션을 열어 커밋하던 때는, 몰림으로 워커의 DB 연결이 다 나간 순간
+#: 쓰기 하나의 접근 로그가 연결을 기다리며(최대 30초) **이벤트 루프 전체를** 세웠다 —
+#: 헬스체크 · 다 끝난 응답의 전송까지 멈추고, 다른 요청이 쓴 연결을 돌려주는 일도 루프가 해야
+#: 해서 대개 30초를 다 채웠다. 기다린 끝의 시간 초과도 삼켜 그 줄조차 안 남았다(SP ADR 0123
+#: B4). 이제 루프는 줄을 맡기기만 하고 따로 도는 스레드가 몇 초마다 넣는다 — 화면에는 몇 초
+#: 늦게 보이고, 프로세스가 죽으면 마지막 몇 초가 사라진다.
+writer = BatchWriter(AccessLog, name="access-log", label="접근 로그")
 
 #: 인증 의존성이 scope 에 남기는 키. 미들웨어는 인증보다 **바깥**에 있어서 스스로는 누가
 #: 불렀는지 알 수 없다.
@@ -78,22 +91,21 @@ class AccessLogMiddleware:
             agent = (headers.get(b"user-agent") or b"").decode("utf-8", "replace")
             # 세션 공장을 app.state 에서 가져온다 — 테스트가 자기 DB 로 바꿔 끼운다.
             factory = getattr(scope["app"].state, "session_factory", SessionLocal)
-            db = factory()
-            try:
-                db.add(
-                    AccessLog(
-                        user_id=scope.get(USER_ID_SCOPE_KEY),
-                        action=_action(path),
-                        path=path[:300],
-                        method=method,
-                        status_code=status_holder["status"],
-                        request_id=get_request_id(),
-                        client_ip=_client_ip(scope.get("client")),
-                        user_agent=agent[:300] or None,
-                    )
-                )
-                db.commit()
-            finally:
-                db.close()
+            # **DB 는 여기서 안 만진다** — 맡기기만 한다(`writer`).
+            writer.add(
+                factory,
+                {
+                    "user_id": scope.get(USER_ID_SCOPE_KEY),
+                    "action": _action(path),
+                    "path": path[:300],
+                    "method": method,
+                    "status_code": status_holder["status"],
+                    "request_id": get_request_id(),
+                    "client_ip": _client_ip(scope.get("client")),
+                    "user_agent": agent[:300] or None,
+                    # 넣는 때가 아니라 **요청이 끝난 때**다 — 몇 초씩 모아 넣는다.
+                    "created_at": datetime.now(UTC),
+                },
+            )
         except Exception:
             logger.exception("접근 로그 기록 실패 (%s %s)", method, path)
