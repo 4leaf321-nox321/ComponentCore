@@ -12,7 +12,9 @@ import { describe, expect, it, vi } from 'vitest'
 const objectApi = vi.hoisted(() => ({
   profile: vi.fn(),
   setWatch: vi.fn(),
-  history: vi.fn().mockResolvedValue([]),
+  history: vi
+    .fn()
+    .mockResolvedValue({ items: [], total: 0, counts: {}, limit: 50, next_before: null }),
   rollup: vi.fn().mockResolvedValue([]),
   years: vi.fn().mockResolvedValue([]),
 }))
