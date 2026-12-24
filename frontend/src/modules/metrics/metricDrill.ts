@@ -6,7 +6,7 @@
  * 축(`partial`)이 있으면 목록의 수가 셀의 수보다 클 수 있다고 함께 말한다.
  */
 
-import type { Drill, MetricSeries } from '@/modules/metrics/api'
+import type { Drill, MetricCohort, MetricSeries } from '@/modules/metrics/api'
 
 export function drillHref(drill: Drill): string {
   const params = new URLSearchParams()
@@ -73,6 +73,24 @@ export function periodLabel(iso: string, grain: string | null | undefined): stri
     return `${weekYear}-W${String(week).padStart(2, '0')}`
   }
   return iso.slice(0, 10)
+}
+
+/**
+ * 코호트 × 경과의 잘림 — 칸이 상한을 넘어 최근 코호트 · 앞쪽 경과만 실었으면 표시한 것과 전체 칸
+ * 수, 표시하지 않은 칸의 기록 수를 말한다(SP ADR 0123 C1). 몇 건만 빠졌으면 대개 코호트 날짜(판매일 ·
+ * 생산일)를 잘못 넣은 기록이다. 행렬에는 자리가 없으므로, 그 기록은 표 탭의 「코호트별」(코호트마다
+ * 「N건 보기」)로 찾게 한다. 잘리지 않았으면 null.
+ */
+export function cohortTrimNotice(data: MetricCohort): string | null {
+  const trim = data.trimmed
+  if (!trim) return null
+  const shown = `최근 코호트 ${shownNumber(data.rows.length)}개, 경과 ${shownNumber(data.ages.length)}칸`
+  const whole = `전체 코호트 ${shownNumber(trim.cohorts_total)}개 × 경과 ${shownNumber(trim.ages_total)}칸`
+  const left =
+    trim.dropped_count > 0
+      ? `표시하지 않은 칸에 기록 ${shownNumber(trim.dropped_count)}건이 있습니다. 아주 오래된 코호트나 아주 긴 경과의 기록은 날짜가 잘못 입력된 것일 수 있습니다. 코호트마다의 기록은 ‘표’ 탭의 ‘기간으로 묶기’ 선택지(‘코호트별’)로 확인할 수 있습니다.`
+      : '표시하지 않은 칸에는 기록이 없습니다.'
+  return `코호트 × 경과가 상한 ${shownNumber(trim.max_cells)}칸을 넘어 ${shown}만 표시합니다(${whole}). ${left}`
 }
 
 /**

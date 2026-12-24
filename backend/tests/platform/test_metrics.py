@@ -160,6 +160,7 @@ def _world(client: TestClient, admin: Signed) -> dict[str, Any]:
         "sales": sales,
         "s_base": s_base,
         "a_base": a_base,
+        "s1": s1,
         "p1": p1,
         "p2": p2,
         "today": today,
