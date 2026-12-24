@@ -282,6 +282,15 @@ class Settings(BaseSettings):
     이 폴더 아래만. 운영에서는 bind-mount 된 곳(예: `/data/filestore/incoming`)을 적고,
     바깥 시스템이 거기로 파일을 떨어뜨리게 한다."""
 
+    datasource_file_max_bytes: int = 100 * 1024 * 1024
+    """데이터 소스가 **받는 파일 한 개**(URL · `datasource_dir` 아래)의 상한 — 100MB. 밝힌
+    크기(Content-Length · 파일 크기)가 넘으면 몸통을 받기 전에, 밝히지 않았으면 받다가 넘는
+    자리에서 멈춘다(`datasources/fetchers.py`, DATASOURCES-70). 상한이 없던 때는 원천의
+    내보내기가 200만 행(약 200MB)으로 커지면 동기화도 「미리 보기」 도 파일 전체를 받아 모든
+    행을 만든 뒤에야 5만 행 상한으로 끊었다(SP ADR 0123 D7). CSV · Excel 은 5만 행 + 1 에서
+    읽기를 멈추지만 JSON · Excel 은 파일 전체를 메모리에 올려 푼다 — 그래서 표 파일 업로드
+    (`job_file_max_bytes`)와 같은 크기다. 둘은 다른 길이라 따로 조정한다. 0 이면 안 본다."""
+
     job_file_inline_max_bytes: int = 32 * 1024 * 1024
     """작업 파일을 **DB 에 담는** 상한 — 넘으면 공용 저장소의 작업 폴더
     (`FILESTORE_DIR/_jobs/`)에 두고 행에는 경로만 둔다(`jobs/files.py`, 2026-10-10).
