@@ -13,14 +13,19 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
+from app.modules.datasources import services
+from app.modules.datasources.models import DataSource
 from app.modules.objects.models import ObjectAlias
+from app.modules.ontology.models import ObjectType
 from app.shared.text import compare_key
 from tests.platform.conftest import Signed
 from tests.platform.test_datasources import (  # noqa: F401 — plm 은 픽스처
@@ -265,6 +270,87 @@ def test_이름에_NUL_이_든_행은_그_행의_오류로_말하고_동기화�
 
 
 # --- D4: 이번에 온 행의 것만 읽는다 ---------------------------------------------
+
+
+def _loaded(db: Session, vendor: str, slug: str) -> tuple[ObjectType, DataSource]:
+    """`_match` 에 넘길 타입 · 소스 — 칸을 미리 읽어 둔다(지켜보는 동안 다시 읽지 않게)."""
+    object_type = db.scalar(select(ObjectType).where(ObjectType.slug == vendor))
+    saved = db.scalar(select(DataSource).where(DataSource.slug == slug))
+    assert object_type is not None and saved is not None
+    _ = (object_type.id, object_type.key_policy, object_type.key_scope)
+    _ = (saved.slug, saved.workspace_id)
+    return object_type, saved
+
+
+@contextmanager
+def _rows_read(db: Session) -> Iterator[list[int]]:
+    """이 안에서 DB 에 보낸 문장마다 돌려받은 행 수."""
+    read: list[int] = []
+
+    def tally(_conn: Any, cursor: Any, *_rest: Any) -> None:
+        read.append(max(cursor.rowcount or 0, 0))
+
+    engine = db.get_bind()
+    event.listen(engine, "after_cursor_execute", tally)
+    try:
+        yield read
+    finally:
+        event.remove(engine, "after_cursor_execute", tally)
+
+
+def test_받은_행이_없으면_다시_찾기가_DB_를_읽지_않는다(
+    client: TestClient,
+    admin: Signed,
+    plm: FakeOData,  # noqa: F811 — 픽스처
+    db: Session,
+) -> None:
+    """바뀐 것이 없는 증분 차례 — 예전에는 그래도 질의 셋이 타입 전체를 읽었다."""
+    vendor = _vendor_type(client, admin)
+    source = _source(client, admin, vendor)
+    assert _sync(client, admin, source["slug"], apply=True).json()["applied"] is True
+    object_type, saved = _loaded(db, vendor, source["slug"])
+
+    with _rows_read(db) as read:
+        empty = services._match(db, object_type, saved.slug, [], owner=saved.workspace_id)
+        broken = services._match(
+            db,
+            object_type,
+            saved.slug,
+            [services.Mapped(external_id="", error="비었습니다")],
+            owner=saved.workspace_id,
+        )
+    assert read == []
+    assert empty.by_external == {} and broken.by_external == {}
+
+
+def test_다시_찾기는_이번에_온_행의_것만_읽는다(
+    client: TestClient,
+    admin: Signed,
+    plm: FakeOData,  # noqa: F811 — 픽스처
+    db: Session,
+) -> None:
+    """이 소스와 연결된 30건 · 사람이 만든 6건이 있는 타입에 두 행이 온다 — 하나는 바깥
+    식별자로, 하나는 이름으로 찾는다. 예전에는 외부 식별자 30줄 · 이름 36줄을 다 읽었다."""
+    vendor = _vendor_type(client, admin)
+    plm.rows = [_row(f"V-{n:03}", f"공급사 {n}", n) for n in range(1, 31)]
+    source = _source(client, admin, vendor)
+    assert _sync(client, admin, source["slug"], apply=True).json()["counts"]["create"] == 30
+    for n in range(5):
+        _make_object(client, admin, vendor, label=f"사람이 만든 것 {n}")
+    hexagon = _make_object(client, admin, vendor, label="Hexagon")
+    linked = _by_key(client, admin, vendor)["V-002"]
+    object_type, saved = _loaded(db, vendor, source["slug"])
+
+    mapped = [
+        services.Mapped(external_id="V-002", row={"key": "V-002", "label": "공급사 2"}),
+        services.Mapped(external_id="V-100", row={"key": "V-100", "label": "HEXAGON"}),
+    ]
+    with _rows_read(db) as read:
+        known = services._match(db, object_type, saved.slug, mapped, owner=saved.workspace_id)
+    assert mapped[0].row["id"] == linked["id"]
+    assert mapped[1].row["id"] == hexagon["id"]
+    assert set(known.by_external) == {"v-002"}
+    assert sum(read) <= 4, read
 
 
 def test_바깥_식별자가_바뀐_증분_행은_옛_외부_식별자를_갈아_끼운다(
