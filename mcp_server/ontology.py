@@ -300,6 +300,7 @@ _APPLY_BY_JOB = frozenset(
         "bundle_import",
         "bundle_undo",
         "ontology_retype",
+        "ontology_codebook",
         "filestore_gc",
     }
 )
@@ -762,15 +763,27 @@ async def ontology_rename_option(
     """고를 값(enum)의 **이름을 바꾼다 — 저장된 값까지 함께.** 이름만 바꾸면 옛 이름으로 저장된
     값이 거르기에서 빠지고, 그 사실은 아무 데도 안 뜬다. `owner="interface"` 면 구현 타입 전부.
 
-    `apply=False`(기본)면 몇 개가 함께 바뀌는지(`objects_with_value`)만 말한다."""
+    `apply=False`(기본)면 몇 개가 함께 바뀌는지(`objects_with_value`)만 말한다.
+
+    값이 있는 객체가 2만 건을 넘으면(또는 객체가 100만 건을 넘는 타입이면) **작업이 된다**
+    (`apply` 와 상관없이 계획 작업) — 돌아온 `result` 가 계획이다. 사용자에게 보여 주고 판단을
+    받은 뒤 `task_apply(job_id)` 로 적용한다."""
     base = _property_owner(owner)
     if base is None:
         return {"error": f"owner 는 type · interface 중 하나입니다: {owner}"}
-    return await _post(
-        ctx,
-        f"/api/ontology/{_seg(base)}/{_seg(slug)}/properties/{_seg(key)}/rename-option",
-        {"from": from_value, "to": to_value, "apply": apply},
-    )
+    path = f"/api/ontology/{_seg(base)}/{_seg(slug)}/properties/{_seg(key)}/rename-option"
+    body = {"from": from_value, "to": to_value, "apply": apply}
+    return await _codebook_or_job(ctx, path, body)
+
+
+async def _codebook_or_job(ctx: Context, path: str, body: dict[str, Any]) -> Any:
+    """고를 값 이름 변경 · 승격 — 값이 많아 요청 안에서 안 끝나면(ONTOLOGY-0096) 같은 내용의
+    계획 작업을 세워 끝까지 기다린다. 작업은 늘 계획부터다(적용은 `task_apply`)."""
+    got = await _post(ctx, path, body)
+    if isinstance(got, dict) and "ONTOLOGY-0096" in str(got.get("error", "")):
+        job = await _post(ctx, f"{path}/job", {**body, "apply": False})
+        return await _wait_job(ctx, job, JOB_WAIT_MAX)
+    return got
 
 
 @tool()
@@ -789,8 +802,9 @@ async def ontology_promote(
     가리키게 바뀐다. 새 코드표면 `new_slug` · `new_label`.
 
     `apply=False`(기본)면 계획(값마다 새로 만들지 · 붙일지). 값 이전은 스냅샷이 못 되돌린다 —
-    사람의 판단을 받은 뒤에만 `apply=True`."""
-    return await _post(
+    사람의 판단을 받은 뒤에만 `apply=True`. 옮길 값이 2만 건을 넘으면 `ontology_rename_option`
+    처럼 **계획 작업이 된다** — 적용은 `task_apply(job_id)`."""
+    return await _codebook_or_job(
         ctx,
         f"/api/ontology/types/{_seg(slug)}/properties/{_seg(key)}/promote",
         {

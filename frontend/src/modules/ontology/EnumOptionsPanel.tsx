@@ -6,6 +6,10 @@
  *
  * 승격은 목록을 속성 밖 참조 타입으로 꺼내는 것 — 값에 설명·사용 중지·정렬이 생기고,
  * 다른 타입도 같은 코드표를 가리킬 수 있다. 되돌릴 자리(스냅샷)를 남기고 한다.
+ *
+ * 바꿀 저장값이 많으면(2만 건 넘음) 서버가 ONTOLOGY-0096 으로 답한다(SP ADR 0123 G3) — 그때 같은
+ * 내용으로 작업을 세워 계획을 받고, 다음 단추는 그 작업을 적용한다(지문이 「미리 본 것과
+ * 같은가」 를 지킨다). 종류 변경 창(`RetypeDialog`)과 같은 무늬다.
  */
 
 import { useState } from 'react'
@@ -13,6 +17,9 @@ import { ArrowRight, BookMarked, Loader2, Pencil } from 'lucide-react'
 
 import { ontologyApi } from '@/modules/ontology/api'
 import type { ObjectType, PromoteOut, PropertyDef, RenameOptionOut } from '@/modules/ontology/api'
+import { jobsApi } from '@/modules/tasks/api'
+import type { Job, JobProgress } from '@/modules/tasks/api'
+import { ApiError } from '@/shared/api/client'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { Badge } from '@/shared/components/ui/badge'
 import { Button } from '@/shared/components/ui/button'
@@ -105,6 +112,11 @@ export function EnumOptionsPanel({
               ? ontologyApi.renameInterfaceOption(interfaceSlug, property.key, body)
               : ontologyApi.renameOption(type?.slug ?? '', property.key, body)
           }
+          renameJob={(body) =>
+            interfaceSlug
+              ? ontologyApi.renameInterfaceOptionJob(interfaceSlug, property.key, body)
+              : ontologyApi.renameOptionJob(type?.slug ?? '', property.key, body)
+          }
           from={renaming}
           onClose={() => setRenaming(null)}
           onDone={(to) => {
@@ -131,30 +143,93 @@ export function EnumOptionsPanel({
   )
 }
 
+/** 값이 많아 작업으로 가라는 답인가(ONTOLOGY-0096). */
+function asJob(caught: unknown): boolean {
+  return caught instanceof ApiError && caught.code.endsWith('ONTOLOGY-0096')
+}
+
+/** 작업을 기다리는 창의 몫 — 계획 작업 번호, 진행, 그 작업을 끝까지 따라가기. */
+function useCodebookJob() {
+  /** 계획이 작업으로 섰으면 그 작업 — 적용은 그 작업을 적용한다. */
+  const [planJob, setPlanJob] = useState<string | null>(null)
+  const [progress, setProgress] = useState<JobProgress | null>(null)
+
+  /** 작업이 끝날 때까지 — 진행률을 보이며. 실패면 그 이유로 던진다. */
+  async function follow<T>(started: Job): Promise<T> {
+    const done = await jobsApi.waitFor(started.id, (job) => setProgress(job.progress))
+    setProgress(null)
+    if (done.status !== 'done' || !done.result) {
+      throw new Error(done.error ?? '작업이 끝나지 않았습니다.')
+    }
+    return done.result as unknown as T
+  }
+
+  return { planJob, setPlanJob, progress, setProgress, follow }
+}
+
+/** 작업으로 진행하는 동안의 한 줄 — 단계와 건수. */
+function JobProgressLine({ progress }: { progress: JobProgress | null }) {
+  if (!progress) return null
+  return (
+    <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
+      <Loader2 className="size-3.5 animate-spin" />
+      값이 많아 작업으로 진행합니다. {progress.stage || '대기'}{' '}
+      {progress.total > 0 &&
+        `${progress.done.toLocaleString()} / ${progress.total.toLocaleString()}`}
+    </p>
+  )
+}
+
 interface RenameDialogProps {
   /** 계획(`apply=false`)과 적용을 같은 길로 — 타입의 속성이면 그 타입만, 공통 속성이면 구현 타입
    *  전부. */
   rename: (body: { from: string; to: string; apply: boolean }) => Promise<RenameOptionOut>
+  /** 값이 많아(ONTOLOGY-0096) 요청 안에서 안 끝날 때 — 같은 내용의 계획 작업을 세운다. */
+  renameJob: (body: { from: string; to: string; apply: boolean }) => Promise<Job>
   from: string
   onClose: () => void
   /** 바뀐 새 이름. */
   onDone: (to: string) => void
 }
 
-function RenameDialog({ rename, from, onClose, onDone }: RenameDialogProps) {
+function RenameDialog({ rename, renameJob, from, onClose, onDone }: RenameDialogProps) {
   const [to, setTo] = useState(from)
   const [plan, setPlan] = useState<RenameOptionOut | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Error | null>(null)
+  const { planJob, setPlanJob, progress, setProgress, follow } = useCodebookJob()
+
+  async function call(apply: boolean): Promise<RenameOptionOut> {
+    const body = { from, to: to.trim(), apply }
+    try {
+      return await rename(body)
+    } catch (caught) {
+      // 값이 많다 — 요청 안에서 안 끝나 작업으로 계획한다(적용은 그 작업으로).
+      if (!asJob(caught)) throw caught
+      const started = await renameJob({ ...body, apply: false })
+      const planned = await follow<RenameOptionOut>(started)
+      setPlanJob(started.id)
+      return planned
+    }
+  }
 
   async function run(apply: boolean) {
     setBusy(true)
     setError(null)
+    const viaJob = apply && planJob !== null
     try {
-      const result = await rename({ from, to: to.trim(), apply })
+      const result = viaJob
+        ? await follow<RenameOptionOut>(await jobsApi.apply(planJob))
+        : await call(apply)
       setPlan(result)
       if (result.applied) onDone(result.to_value)
     } catch (caught) {
+      setProgress(null)
+      // 작업의 적용이 멈췄다(미리 본 뒤 바뀜 등) — 그 계획으로 다시 적용하지 않게 비운다.
+      if (viaJob) {
+        setPlan(null)
+        setPlanJob(null)
+      }
       setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
     } finally {
       setBusy(false)
@@ -183,6 +258,7 @@ function RenameDialog({ rename, from, onClose, onDone }: RenameDialogProps) {
               onChange={(event) => {
                 setTo(event.target.value)
                 setPlan(null)
+                setPlanJob(null)
               }}
             />
           </div>
@@ -199,6 +275,7 @@ function RenameDialog({ rename, from, onClose, onDone }: RenameDialogProps) {
               {plan.to_value}」 으로 함께 바뀝니다. 객체마다 변경 이력에 남습니다.
             </p>
           )}
+          <JobProgressLine progress={progress} />
           {error && <ErrorNotice error={error} />}
         </div>
         <DialogFooter>
@@ -238,20 +315,45 @@ function PromoteDialog({ type, property, books, onClose, onDone }: PromoteDialog
   const [plan, setPlan] = useState<PromoteOut | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Error | null>(null)
+  const { planJob, setPlanJob, progress, setProgress, follow } = useCodebookJob()
+
+  /** 무엇이든 고치면 계획은 옛것이다 — 다시 보게 한다. */
+  const stale = () => {
+    setPlan(null)
+    setPlanJob(null)
+  }
 
   const body = (apply: boolean) =>
     mode === 'existing'
       ? { target_type_slug: target, apply }
       : { new_slug: newSlug.trim(), new_label: newLabel.trim(), apply }
 
+  async function call(apply: boolean): Promise<PromoteOut> {
+    try {
+      return await ontologyApi.promoteProperty(type.slug, property.key, body(apply))
+    } catch (caught) {
+      // 옮길 값이 많다 — 요청 안에서 안 끝나 작업으로 계획한다(적용은 그 작업으로).
+      if (!asJob(caught)) throw caught
+      const started = await ontologyApi.promotePropertyJob(type.slug, property.key, body(false))
+      const planned = await follow<PromoteOut>(started)
+      setPlanJob(started.id)
+      return planned
+    }
+  }
+
   async function run(apply: boolean) {
     setBusy(true)
     setError(null)
+    const viaJob = apply && planJob !== null
     try {
-      const result = await ontologyApi.promoteProperty(type.slug, property.key, body(apply))
+      const result = viaJob
+        ? await follow<PromoteOut>(await jobsApi.apply(planJob))
+        : await call(apply)
       setPlan(result)
       if (result.applied) onDone()
     } catch (caught) {
+      setProgress(null)
+      if (viaJob) stale()
       setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
     } finally {
       setBusy(false)
@@ -283,7 +385,7 @@ function PromoteDialog({ type, property, books, onClose, onDone }: PromoteDialog
                 disabled={books.length === 0}
                 onChange={() => {
                   setMode('existing')
-                  setPlan(null)
+                  stale()
                 }}
               />
               기존 코드표에 연결
@@ -294,7 +396,7 @@ function PromoteDialog({ type, property, books, onClose, onDone }: PromoteDialog
                 checked={mode === 'new'}
                 onChange={() => {
                   setMode('new')
-                  setPlan(null)
+                  stale()
                 }}
               />
               새 코드표 생성
@@ -305,7 +407,7 @@ function PromoteDialog({ type, property, books, onClose, onDone }: PromoteDialog
               value={target}
               onValueChange={(next) => {
                 setTarget(next)
-                setPlan(null)
+                stale()
               }}
             >
               <SelectTrigger size="sm" className="w-full">
@@ -328,7 +430,7 @@ function PromoteDialog({ type, property, books, onClose, onDone }: PromoteDialog
                   value={newSlug}
                   onChange={(event) => {
                     setNewSlug(event.target.value)
-                    setPlan(null)
+                    stale()
                   }}
                 />
               </div>
@@ -339,7 +441,7 @@ function PromoteDialog({ type, property, books, onClose, onDone }: PromoteDialog
                   value={newLabel}
                   onChange={(event) => {
                     setNewLabel(event.target.value)
-                    setPlan(null)
+                    stale()
                   }}
                 />
               </div>
@@ -383,6 +485,7 @@ function PromoteDialog({ type, property, books, onClose, onDone }: PromoteDialog
               )}
             </div>
           )}
+          <JobProgressLine progress={progress} />
           {error && <ErrorNotice error={error} />}
         </div>
 

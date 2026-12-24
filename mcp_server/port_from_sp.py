@@ -527,6 +527,58 @@ for old, new in (
         ctx, f"/api/objects/{type_slug}/{object_id}/history/page", params=params
     )""",
     ),
+    # 고를 값 이름 변경 · 코드표 승격도 값이 많으면 계획 작업이 된다(SP ADR 0123 G3 — CompCore 는
+    # ONTOLOGY-0096). 적용은 `task_apply`.
+    (
+        """        "ontology_retype",
+        "filestore_gc",""",
+        """        "ontology_retype",
+        "ontology_codebook",
+        "filestore_gc",""",
+    ),
+    (
+        """    `apply=False`(기본)면 몇 개가 함께 바뀌는지(`objects_with_value`)만 말한다.\"\"\"
+    base = _property_owner(owner)
+    if base is None:
+        return {"error": f"owner 는 type · interface 중 하나입니다: {owner}"}
+    return await _post(
+        ctx,
+        f"/api/ontology/{base}/{slug}/properties/{key}/rename-option",
+        {"from": from_value, "to": to_value, "apply": apply},
+    )""",
+        """    `apply=False`(기본)면 몇 개가 함께 바뀌는지(`objects_with_value`)만 말한다.
+
+    값이 있는 객체가 2만 건을 넘으면(또는 객체가 100만 건을 넘는 타입이면) **작업이 된다**
+    (`apply` 와 상관없이 계획 작업) — 돌아온 `result` 가 계획이다. 사용자에게 보여 주고 판단을
+    받은 뒤 `task_apply(job_id)` 로 적용한다.\"\"\"
+    base = _property_owner(owner)
+    if base is None:
+        return {"error": f"owner 는 type · interface 중 하나입니다: {owner}"}
+    path = f"/api/ontology/{base}/{slug}/properties/{key}/rename-option"
+    body = {"from": from_value, "to": to_value, "apply": apply}
+    return await _codebook_or_job(ctx, path, body)
+
+
+async def _codebook_or_job(ctx: Context, path: str, body: dict[str, Any]) -> Any:
+    \"\"\"고를 값 이름 변경 · 승격 — 값이 많아 요청 안에서 안 끝나면(ONTOLOGY-0096) 같은 내용의
+    계획 작업을 세워 끝까지 기다린다. 작업은 늘 계획부터다(적용은 `task_apply`).\"\"\"
+    got = await _post(ctx, path, body)
+    if isinstance(got, dict) and "ONTOLOGY-0096" in str(got.get("error", "")):
+        job = await _post(ctx, f"{path}/job", {**body, "apply": False})
+        return await _wait_job(ctx, job, JOB_WAIT_MAX)
+    return got""",
+    ),
+    (
+        """    사람의 판단을 받은 뒤에만 `apply=True`.\"\"\"
+    return await _post(
+        ctx,
+        f"/api/ontology/types/{slug}/properties/{key}/promote",""",
+        """    사람의 판단을 받은 뒤에만 `apply=True`. 옮길 값이 2만 건을 넘으면 `ontology_rename_option`
+    처럼 **계획 작업이 된다** — 적용은 `task_apply(job_id)`.\"\"\"
+    return await _codebook_or_job(
+        ctx,
+        f"/api/ontology/types/{slug}/properties/{key}/promote",""",
+    ),
 ):
     assert text.count(old) == 1, old[:60]
     text = text.replace(old, new)

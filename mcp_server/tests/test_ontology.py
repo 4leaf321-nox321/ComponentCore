@@ -216,3 +216,40 @@ def test_이력은_쪽으로_읽고_다음_쪽과_갈래를_건넨다() -> None:
         ontology.object_history(ctx, "part", "bolt", limit=200, before="e-12", kind="object")
     )
     assert dict(seen[1].url.params) == {"limit": "200", "before": "e-12", "kind": "object"}
+
+
+def test_값이_많은_고를_값_이름_변경과_승격은_계획_작업으로_간다(monkeypatch: Any) -> None:
+    """요청 안에서 안 끝나는 큰 타입(ONTOLOGY-0096, SP ADR 0123 G3) — 같은 내용으로 계획
+    작업을 세운다. 적용을 달라고 했어도 작업은 계획부터다(적용은 `task_apply`)."""
+    too_many = {
+        "error": {
+            "code": "CCR-ONTOLOGY-0096",
+            "message": "값이 있는 객체가 20,000건을 넘어 …",
+            "details": {"limit": 20000},
+        }
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/job"):
+            return httpx.Response(202, json={"id": "j1", "status": "queued"})
+        return httpx.Response(409, json=too_many)
+
+    async def no_wait(ctx: Any, job: Any, limit: Any) -> Any:
+        return {"waited": job["id"]}
+
+    monkeypatch.setattr(ontology, "_wait_job", no_wait)
+    seen = _serve(handler)
+    got = asyncio.run(
+        ontology.ontology_rename_option(_ctx(), "part", "state", "진행", "처리 중", apply=True)
+    )
+    assert got == {"waited": "j1"}
+    path = "/api/ontology/types/part/properties/state/rename-option"
+    assert [one.url.path for one in seen] == [path, f"{path}/job"]
+    assert json.loads(seen[1].content) == {"from": "진행", "to": "처리 중", "apply": False}
+
+    seen = _serve(handler)
+    got = asyncio.run(
+        ontology.ontology_promote(_ctx(), "part", "state", new_slug="state", new_label="상태")
+    )
+    assert got == {"waited": "j1"}
+    assert seen[1].url.path == "/api/ontology/types/part/properties/state/promote/job"

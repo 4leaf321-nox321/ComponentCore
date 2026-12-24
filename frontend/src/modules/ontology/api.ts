@@ -388,6 +388,8 @@ export interface RenameOptionOut {
   /** 함께 바뀌는(바뀐) 저장값의 수. */
   objects_with_value: number
   errors: string[]
+  /** 이 계획의 지문 — 작업(`…/rename-option/job`)의 적용이 미리 본 것과 견준다. */
+  fingerprint?: string
 }
 
 export interface PromoteOut {
@@ -403,6 +405,8 @@ export interface PromoteOut {
   }[]
   errors: string[]
   warnings: string[]
+  /** 이 계획의 지문 — 작업(`…/promote/job`)의 적용이 미리 본 것과 견준다. */
+  fingerprint?: string
   snapshot_id: string | null
 }
 
@@ -606,6 +610,12 @@ export const ontologyApi = {
   /** 고를 값 이름을 바꾸면서 저장된 값도 함께 — `apply=false` 면 몇 개인지만. */
   renameOption: (slug: string, key: string, body: { from: string; to: string; apply: boolean }) =>
     api.post<RenameOptionOut>(`/ontology/types/${slug}/properties/${key}/rename-option`, body),
+  /** 값이 많아(ONTOLOGY-0096) 요청 안에서 안 끝날 때 — 같은 내용의 계획 작업(SP ADR 0123 G3). */
+  renameOptionJob: (
+    slug: string,
+    key: string,
+    body: { from: string; to: string; apply: boolean },
+  ) => api.post<Job>(`/ontology/types/${slug}/properties/${key}/rename-option/job`, body),
   /** enum 속성을 코드표(참조 타입)로 승격 — 계획 먼저. */
   promoteProperty: (
     slug: string,
@@ -617,6 +627,17 @@ export const ontologyApi = {
       apply: boolean
     },
   ) => api.post<PromoteOut>(`/ontology/types/${slug}/properties/${key}/promote`, body),
+  /** 옮길 값이 많은 승격 — 같은 내용의 계획 작업(ONTOLOGY-0096). */
+  promotePropertyJob: (
+    slug: string,
+    key: string,
+    body: {
+      target_type_slug?: string | null
+      new_slug?: string | null
+      new_label?: string | null
+      apply: boolean
+    },
+  ) => api.post<Job>(`/ontology/types/${slug}/properties/${key}/promote/job`, body),
   /** 종류 변경 — 저장값을 새 종류로 변환한다. `apply=false` 면 계획만(ADR 0007). */
   retypeProperty: (slug: string, key: string, body: RetypeRequest) =>
     api.post<RetypeOut>(`/ontology/types/${slug}/properties/${key}/retype`, body),
@@ -673,6 +694,12 @@ export const ontologyApi = {
     body: { from: string; to: string; apply: boolean },
   ) =>
     api.post<RenameOptionOut>(`/ontology/interfaces/${slug}/properties/${key}/rename-option`, body),
+  /** 공통 속성의 값이 많은 고를 값 이름 변경 — 같은 내용의 계획 작업(ONTOLOGY-0096). */
+  renameInterfaceOptionJob: (
+    slug: string,
+    key: string,
+    body: { from: string; to: string; apply: boolean },
+  ) => api.post<Job>(`/ontology/interfaces/${slug}/properties/${key}/rename-option/job`, body),
   /** 구현하면 무엇이 되는가 — 아무것도 안 바꾼다. */
   implementPlan: (typeSlug: string, interfaceSlugs: string[]) =>
     api.post<ImplementPlan>(`/ontology/types/${typeSlug}/interfaces/plan`, {
