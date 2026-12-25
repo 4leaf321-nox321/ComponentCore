@@ -178,6 +178,34 @@ def test_데이터_소스가_있는_부서는_삭제_확인에_뜨고_서버도_
     assert removed.status_code == 204, removed.text
 
 
+def test_자료_이동으로_비지_않는_줄만_정리하는_길을_함께_준다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """삭제 확인 창은 「자료 이동으로 넘기면 이 목록이 빈다」 고만 했다 — 자료 이동이 옮기지
+    않는 하위 부서 · 관계 · 참조 칸은 자료 이동을 마쳐도 남아 삭제가 다시 거절됐다(SP ADR 0123
+    N10). 그런 줄은 정리하는 길(`how`)을 준다. 자료 이동이 옮기는 줄(멤버 · 객체 …)은 길이
+    없다."""
+    from tests.platform.test_workspace_tree import _make
+
+    tag = uuid.uuid4().hex[:6]
+    top = _make(client, admin, f"t{tag}")
+    _make(client, admin, f"k{tag}", top)
+    rows = _references(client, admin, top)
+    assert rows["workspaces"]["blocks_delete"] is True
+    assert rows["workspaces"]["how"].startswith("하위 부서를 다른 상위 부서로 옮기거나")
+    lines = {
+        one.table: one.how
+        for provider in extensions._references
+        for one in provider(db, uuid.uuid4())
+    }
+    assert lines["object_links"].startswith("객체 화면에서 이 부서와의 관계를")
+    assert lines["objects.properties"].startswith("객체 화면에서 이 부서를 가리키는 값을")
+    moved = {"objects", "saved_views", "attachments", "data_sources", "home_metrics"}
+    assert {table: lines[table] for table in moved if table in lines} == dict.fromkeys(
+        moved & set(lines), ""
+    )
+
+
 def test_부서를_가리키는_외래키는_모두_삭제_확인에_선다(
     client: TestClient, db: Session
 ) -> None:

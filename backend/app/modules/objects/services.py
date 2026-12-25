@@ -646,12 +646,15 @@ def workspace_reference(
             label="이 부서와 이은 객체(관계)",
             count=int(linked),
             blocks_delete=True,
+            # 자료 이동은 객체를 옮길 뿐 이 부서와의 관계 · 이 부서를 가리키는 값은 그대로다.
+            how="객체 화면에서 이 부서와의 관계를 해제하거나 다른 부서로 연결합니다.",
         ),
         extensions.WorkspaceReference(
             table="objects.properties",
             label="이 부서를 가리키는 객체(속성)",
             count=int(referring),
             blocks_delete=True,
+            how="객체 화면에서 이 부서를 가리키는 값을 다른 부서로 수정합니다.",
         ),
         extensions.WorkspaceReference(
             table="saved_views", label="저장된 뷰", count=int(views), blocks_delete=True

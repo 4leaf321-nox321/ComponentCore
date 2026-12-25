@@ -134,6 +134,11 @@ export interface WorkspaceReference {
   count: number
   /** 지우려면 먼저 정리해야 하는가. */
   blocks_delete: boolean
+  /**
+   * 이 줄을 정리하는 길 — 자료 이동으로 비지 않는 줄만(하위 부서 · 관계 · 참조 칸). 비면 자료 이동으로
+   * 넘긴다. 옛 서버는 안 보낸다.
+   */
+  how?: string
 }
 
 export interface Member {
