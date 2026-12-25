@@ -2908,6 +2908,78 @@ def test_셸모델_시트_외팔보_픽스처(
     _copy_fixture(folder)
 
 
+#: 모서리 외팔보 — 시트(100 x 20)의 x 80 · y 10 에 반지름 4 구멍. 보 이론으로 처짐을 +0.5 % 만
+#: 바꾸는 자리다(구멍 없는 판정값 0.5535 mm 의 ±3 % 안).
+EDGE_HOLE = (80.0, SHEET_WIDTH / 2, 4.0)
+
+
+def _holed_sheet() -> Any:
+    from build123d import Circle, Pos, Rectangle, Shell
+
+    x, y, radius = EDGE_HOLE
+    plate = Pos(50, SHEET_WIDTH / 2) * Rectangle(100, SHEET_WIDTH) - Pos(x, y) * Circle(radius)
+    return Shell(plate.faces())
+
+
+def _edge(name: str, select: dict[str, Any]) -> dict[str, Any]:
+    return {"name": name, "entity": "edge", "select": {"what": "edges", **select}}
+
+
+def test_셸모델_시트_외팔보_모서리_픽스처(
+    client: TestClient, member: Signed, export_root: Path, tmp_path: Path
+) -> None:
+    """⑧-2 시트(100 x 20, 구멍 하나)의 **모서리**에 건다 — 뿌리 모서리(x 0) 고정, 끝 모서리
+    (x 100)에 힘 1 N, 끝 모서리와 구멍 둘레에 요소 크기. 엣지 그룹 셋(직선 둘 · 닫힌 원 하나)을
+    받는 쪽이 중점 · 길이 · 반지름으로 짝짓는다(SimEngBay v0.48.0). 손셈은 README(PL³/3EI)."""
+    recipe = _upload(client, member, tmp_path, _holed_sheet(), "sheet_edges")
+    x, y, radius = EDGE_HOLE
+    conditions = {
+        "units": {"system": "mm_n_tonne"},
+        "named_selections": [
+            _edge("뿌리", {"kind": "line", "axis": "y", "near": [0, y, 0]}),
+            _edge("끝", {"kind": "line", "axis": "y", "near": [100, y, 0]}),
+            _edge("구멍 둘레", {"kind": "circle", "radius": radius}),
+        ],
+        "materials": [_material("M-000138", ["전체"])],
+        "constraints": [{"name": "뿌리 고정", "type": "fixed_support", "on": "뿌리"}],
+        "loads": [{"name": "끝 힘", "type": "force", "on": "끝", "magnitude": 1,
+                   "direction": [0, 0, -1]}],
+        "mesh_hints": [{"on": "끝", "element_size": 0.5},
+                       {"on": "구멍 둘레", "element_size": 1}],
+        "body_settings": [{"name": "전체", "representation": "shell",
+                           "thickness": SHEET_THICKNESS, "mesh": {"element_size": 2}}],
+        "analysis": {"type": "static"},
+    }  # fmt: skip
+    study = {"name": "셸모델_시트외팔보_모서리", "recipe": recipe, "factors": [],
+             "conditions": conditions}  # fmt: skip
+    folder = _export(client, member, export_root, study)
+    (point,) = _points(folder)
+    assert point["unresolved"] == []
+    (body,) = point["bodies"]
+    assert body["kind"] == "sheet" and body["volume"] == 0
+    assert body["area"] == pytest.approx(100 * SHEET_WIDTH - math.pi * radius**2, abs=0.01)
+    # 엣지 그룹 — 그룹마다 모서리 하나. 시트는 그 자체가 중간면이라 `mid` 의 모서리도 같다.
+    for name, at in (("뿌리", [0.0, y, 0.0]), ("끝", [100.0, y, 0.0])):
+        (line,) = point["regions"][name]
+        assert line["midpoint"] == at and line["length"] == SHEET_WIDTH
+        assert "radius" not in line
+        assert line["mid"] == [{"edge": {"midpoint": at, "length": SHEET_WIDTH}}]
+    (rim,) = point["regions"]["구멍 둘레"]
+    assert rim["radius"] == radius
+    assert rim["length"] == pytest.approx(2 * math.pi * radius, abs=0.001)
+    # 닫힌 원의 중점은 원 위의 한 점이다 — 받는 쪽은 「그 점이 원 위에 있나」 로 본다.
+    assert math.dist(rim["midpoint"], [x, y, 0.0]) == pytest.approx(radius, abs=0.001)
+    fingerprint = {key: rim[key] for key in ("midpoint", "length", "radius")}
+    assert rim["mid"] == [{"edge": fingerprint}]
+    got = point["conditions"]
+    assert [(one["on"], one["element_size"]) for one in got["mesh_hints"]] == [
+        ("끝", 0.5),
+        ("구멍 둘레", 1),
+    ]
+    assert got["loads"][0]["magnitude"] == 1 and got["loads"][0]["on"] == "끝"
+    _copy_fixture(folder)
+
+
 def test_셸모델_시트_받침_조립_픽스처(
     client: TestClient, member: Signed, export_root: Path, tmp_path: Path
 ) -> None:
