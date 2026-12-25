@@ -32,7 +32,7 @@ import logging
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any, cast
 from urllib.parse import urlencode
 
@@ -43,7 +43,13 @@ from sqlalchemy.orm import Session
 from app.modules.accounts.models import User
 from app.modules.metrics import compute, params, query
 from app.modules.metrics import spec as spec_module
-from app.modules.metrics.models import ALERT_RECIPES, MetricAlert, MetricAlertEvent, MetricDef
+from app.modules.metrics.models import (
+    ALERT_RECIPES,
+    MetricAlert,
+    MetricAlertEvent,
+    MetricDef,
+    MetricRun,
+)
 from app.modules.metrics.recipes import changes, common, control, registry, series, sprt
 from app.modules.notifications import services as notifications
 from app.modules.tasks import services as job_services
@@ -222,7 +228,12 @@ def _launched(
     within: int,
 ) -> list[str]:
     """분모(판매 대수)의 첫 코호트가 최근 `within` 기간 안인 값 — 세 번 읽되 모두 작다
-    (기간 수 · 모델 수만큼)."""
+    (기간 수 · 모델 수만큼).
+
+    **계산 시점까지의 판매만 본다**(실행이 기록 끝을 자른 선과 같다) — 판매월의 오타(2062-09)
+    한 건이 판매의 마지막 기간을 미래로 밀면 창이 그리로 가 처음 팔린 모델이 하나도 없게 되고
+    (새 모델 훑기 경보가 통째로 멎었다, SP ADR 0123 F7), 오타로만 팔린 모델이 새 모델로
+    섰다."""
     den = built.denominator
     assert den is not None and built.cohort is not None
     measure = spec_module.MetricSpec.model_validate(den.spec).measure
@@ -232,12 +243,20 @@ def _launched(
     periods, _ = query.read(
         db, user, den, query.Ask(by=("period",), filters=filters), limit=limit
     )
+    seen = compute.computed_on(
+        db.get(MetricRun, den.current_run_id) if den.current_run_id else None
+    )
     starts = [
-        cell.period for cell in periods if cell.period is not None and cell.measure(measure)
+        cell.period
+        for cell in periods
+        if cell.period is not None and cell.period <= seen and cell.measure(measure)
     ]
     if not starts:
         return []
-    since = query.advance(max(starts), -(within - 1), built.cohort.grain)
+    # 달력의 처음(1년)보다 앞이면 처음부터 — 모두 최근 안이다. 끝(9999년의 마지막 기간)을
+    # 넘으면 None — 끝이 열린 것과 같다.
+    since = query.advance(max(starts), -(within - 1), built.cohort.grain) or date.min
+    until = query.advance(max(starts), 1, built.cohort.grain)
 
     def having(found: list[query.Cell]) -> set[str]:
         return {
@@ -247,7 +266,11 @@ def _launched(
         }
 
     recent, _ = query.read(
-        db, user, den, query.Ask(dims=[dim], filters=filters, period_from=since), limit=limit
+        db,
+        user,
+        den,
+        query.Ask(dims=[dim], filters=filters, period_from=since, period_to=until),
+        limit=limit,
     )
     earlier, _ = query.read(
         db, user, den, query.Ask(dims=[dim], filters=filters, period_to=since), limit=limit
