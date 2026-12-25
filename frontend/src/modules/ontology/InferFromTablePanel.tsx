@@ -529,7 +529,7 @@ export function InferFromTablePanel({ groups, types, interfaces, onChanged }: Pr
           )}
           {aimless.length > 0 && (
             <p className="text-destructive text-xs">
-              참조 열이 가리킬 타입을 고르세요 — {aimless.map((one) => one.header).join(', ')}
+              참조 열이 가리킬 타입을 선택하십시오: {aimless.map((one) => one.header).join(', ')}
             </p>
           )}
 

@@ -197,8 +197,8 @@ def _decide(
     reasons: list[str] = []
     if targets[best.target_slug].log:
         reasons.append(
-            f"{best.target_label} 은(는) 기록이라 제안하지 않습니다 — 기록을 가리키는 열이 "
-            "맞으면 후보를 고르세요"
+            f"{best.target_label} 은(는) 기록이라 제안하지 않습니다. 기록을 가리키는 열이 "
+            "맞으면 후보를 선택하십시오"
         )
     elif best.short:
         reasons.append("맞은 값이 전부 짧은 숫자라 우연일 수 있어 제안하지 않습니다")
@@ -206,7 +206,7 @@ def _decide(
         reasons.append(f"맞은 값이 {best.one_values}종뿐이라 제안하지 않습니다")
     elif rivals:
         names = " · ".join(one.target_label for one in [best, *rivals])
-        reasons.append(f"{names} 에 다 맞습니다 — 어느 것인지 고르세요")
+        reasons.append(f"{names} 에 다 맞습니다. 어느 것인지 선택하십시오")
     if reasons:
         column.ref_note = " · ".join([column.ref_note, *reasons]).strip(" ·")
         return

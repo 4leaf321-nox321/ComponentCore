@@ -533,7 +533,7 @@ def _create(db: Session, user: User, object_type: ObjectType, name: str) -> Obje
         raise Conflict(
             code("TAGS", 3),
             f"{object_type.label}에는 채워야 할 칸({', '.join(missing)})이 있어 태그로 바로 "
-            "만들 수 없습니다 — 그 타입 화면에서 만든 뒤 고르세요.",
+            "만들 수 없습니다. 그 타입 화면에서 만든 뒤 선택하십시오.",
         )
     row = ObjectInstance(
         type_id=object_type.id,

@@ -183,7 +183,7 @@ def test_구현_타입_여럿에_나뉘면_인터페이스를_제안하고_무�
     column = _column(got, "품번")
     assert column["data_type"] == "text"
     assert {one["target_slug"] for one in column["ref_candidates"]} == {first, second}
-    assert "고르세요" in column["ref_note"]
+    assert "선택하십시오" in column["ref_note"]
 
 
 def test_참조_열은_대상이_있어야_만든다(client: TestClient, admin: Signed) -> None:

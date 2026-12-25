@@ -3334,7 +3334,7 @@ def build_from_inferred(
                 if not column.ref_type_slug:
                     raise Conflict(
                         code("ONTOLOGY", 72),
-                        f"참조 열 「{column.label}」 이 가리킬 타입을 고르세요.",
+                        f"참조 열 「{column.label}」 이 가리킬 타입을 선택하십시오.",
                     )
                 _check_ref_target(db, column.ref_type_slug)
     if sum(one.role == "label" for one in columns) != 1:

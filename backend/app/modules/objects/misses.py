@@ -479,8 +479,8 @@ def suggestions(db: Session, user: User, row: SearchMiss) -> tuple[list[Suggesti
     )
     if size > SUGGEST_MAX_ROWS:
         return [], (
-            f"찾을 객체가 {size:,}건이라 제안을 건너뛰었습니다 — 타입을 정해 찾거나 "
-            "객체를 직접 고르세요."
+            f"찾을 객체가 {size:,}건이라 제안을 건너뛰었습니다. 타입을 정해 찾거나 "
+            "객체를 직접 선택하십시오."
         )
     norm = row.norm
     seen = visible_owner_clause(user, ObjectInstance.owner_workspace_id)
@@ -580,8 +580,8 @@ def plan_attach(
         where = describe(db, user, miss, suggest=False).scope_label
         raise AppError(
             code("OBJECTS", 113),
-            f"「{miss.text}」 은(는) {where}에서 못 찾은 말입니다 — "
-            f"{object_type.label}의 객체에는 붙이지 않습니다(그 범위의 객체를 고르세요).",
+            f"「{miss.text}」 은(는) {where}에서 못 찾은 말이라 "
+            f"{object_type.label}의 객체에는 붙이지 않습니다. 그 범위의 객체를 선택하십시오.",
             status=422,
         )
     managed.require_objects_editable(object_type, what="별칭을 붙이지")

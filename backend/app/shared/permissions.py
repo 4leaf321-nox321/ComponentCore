@@ -144,7 +144,7 @@ def resolve_owner_workspace(
         if not user.is_system_admin:
             raise Forbidden(
                 code_value,
-                f"전역 {what}은 시스템 관리자만 만들 수 있습니다. 부서를 고르세요.",
+                f"전역 {what}은 시스템 관리자만 만들 수 있습니다. 부서를 선택하십시오.",
             )
         return None
     workspace = workspace_by_slug(db, slug)

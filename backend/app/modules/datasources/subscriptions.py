@@ -765,7 +765,7 @@ def take_over(
         if other is not None:
             problems.append(f"{slug}: {rival_reason(other)}")
     if not wanted:
-        problems.append("넘길 타입을 고르세요.")
+        problems.append("넘길 타입을 선택하십시오.")
     if problems:
         raise AppError(
             NOT_ADOPTABLE, "허브 관리로 넘기지 못합니다 — " + " ".join(problems), status=422

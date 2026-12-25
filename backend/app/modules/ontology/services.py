@@ -44,7 +44,7 @@ def reserved_slug_error(slug: str, *, what: str) -> str | None:
     if slug in RESERVED_SLUGS:
         return (
             f"{what} {slug}: 화면 · API 의 고정 주소(/api/objects/{slug})와 겹쳐 쓸 수 없는 "
-            "이름입니다 — 다른 slug 를 고르세요"
+            "이름입니다. 다른 slug 를 선택하십시오"
             f"(못 쓰는 것: {', '.join(sorted(RESERVED_SLUGS))})."
         )
     return None
